@@ -1,0 +1,61 @@
+"""Tests for config loading."""
+
+import pytest
+
+from bfour_thermometer import config as config_module
+
+
+def write(tmp_path, text):
+    path = tmp_path / "config.yaml"
+    path.write_text(text)
+    return path
+
+
+def test_defaults_fill_in_the_gaps(tmp_path):
+    path = write(tmp_path, "bluetooth:\n  address: AA:BB:CC:DD:EE:FF\n")
+    config = config_module.load_config(path)
+    assert config["bluetooth"]["channels"] == 1
+    assert config["mqtt"]["base_topic"] == "bfour"
+    assert config["device"]["model"] == "BF-30"
+
+
+def test_your_values_win(tmp_path):
+    path = write(
+        tmp_path,
+        "mqtt:\n  broker: example.local\nbluetooth:\n  channels: 3\n"
+        "device:\n  name: Kitchen Probe\n",
+    )
+    config = config_module.load_config(path)
+    assert config["mqtt"]["broker"] == "example.local"
+    assert config["bluetooth"]["channels"] == 3
+    assert config["device"]["name"] == "Kitchen Probe"
+    assert config["device"]["id"] == "bfour_thermometer"
+
+
+def test_missing_file_says_what_to_do(tmp_path):
+    with pytest.raises(config_module.ConfigError) as excinfo:
+        config_module.load_config(tmp_path / "nope.yaml")
+    assert "config.yaml.template" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("channels", [0, 7, "two"])
+def test_bad_channel_count_is_rejected(tmp_path, channels):
+    path = write(tmp_path, f"bluetooth:\n  channels: {channels}\n")
+    with pytest.raises(config_module.ConfigError):
+        config_module.load_config(path)
+
+
+def test_short_poll_interval_is_rejected(tmp_path):
+    path = write(tmp_path, "poll_seconds: 1\n")
+    with pytest.raises(config_module.ConfigError):
+        config_module.load_config(path)
+
+
+def test_empty_address_is_reported(tmp_path):
+    path = write(tmp_path, "bluetooth:\n  address: \"\"\n")
+    assert config_module.has_address(config_module.load_config(path)) is False
+
+
+def test_address_is_seen(tmp_path):
+    path = write(tmp_path, "bluetooth:\n  address: AA:BB:CC:DD:EE:FF\n")
+    assert config_module.has_address(config_module.load_config(path)) is True

@@ -1,0 +1,43 @@
+# BFOUR thermometer -> MQTT bridge
+#
+# Copy this file to config.yaml and edit it. config.yaml is gitignored,
+# so your local settings and addresses stay out of the repository.
+
+# --- MQTT broker ---------------------------------------------------------
+mqtt:
+  broker: mqtt.retallack.org.uk
+  port: 1883
+  username: ""
+  password: ""
+  # Every topic this bridge uses starts with this.
+  base_topic: bfour
+  # Home Assistant auto-discovery prefix. Leave as homeassistant unless
+  # your Home Assistant uses a different discovery prefix.
+  discovery_prefix: homeassistant
+
+# --- Bluetooth base station ---------------------------------------------
+bluetooth:
+  # MAC address of the base. Leave empty and run
+  #   make discover
+  # to find it, then paste it here.
+  address: ""
+  # How many probe channels the base sends. The BF-30 sends one channel.
+  # Set this to match the channel count shown on the base's own screen.
+  channels: 1
+
+# --- Home Assistant device identity -------------------------------------
+device:
+  id: bfour_thermometer
+  name: Oven Thermometer
+  manufacturer: BFOUR
+  model: BF-30
+
+# --- Timing --------------------------------------------------------------
+# How often to read the base, in seconds.
+poll_seconds: 30
+
+# How long to wait for the base to advertise before giving up, in seconds.
+resolve_timeout: 20
+
+# How long to wait for one temperature packet after connecting, in seconds.
+packet_timeout: 45

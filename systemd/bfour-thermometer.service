@@ -1,0 +1,15 @@
+[Unit]
+Description=BFOUR oven thermometer bridge (Bluetooth LE -> MQTT)
+After=network-online.target bluetooth.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/mark/git/bfour-thermometer
+ExecStart=/home/mark/git/bfour-thermometer/venv/bin/python -u -m bfour_thermometer.main
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

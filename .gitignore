@@ -1,0 +1,12 @@
+# Local settings -- copy config.yaml.template to config.yaml
+config.yaml
+
+# Python
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Logs
+*.log
