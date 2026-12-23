@@ -25,6 +25,9 @@ service.
 - Decodes the packet and publishes one MQTT topic per probe channel.
 - Publishes Home Assistant auto-discovery, so the sensors appear by themselves.
 - Publishes `offline` as a last will, so Home Assistant knows if this stops.
+- Says `online` again as soon as a base that had gone quiet answers, and puts
+  the base's screen unit and target back, so a base that has been switched off
+  and on does not leave the entities unavailable.
 - Carries the base's cooking target and alarm sound, so Home Assistant can set
   the target, turn the alarm on or off, and see when the target is reached.
 - Tells the base to sound its alarm when a probe actually reaches the target.
@@ -128,7 +131,7 @@ make logs
 | `bfour/<device_id>/unit/state` | `C` or `F`, the base screen's unit |
 | `bfour/<device_id>/unit/set` | Set the base's screen unit (this bridge listens) |
 | `bfour/<device_id>/target_reached/state` | `ON` once a probe is at the target |
-| `bfour/<device_id>/availability` | `online` or `offline`, retained |
+| `bfour/<device_id>/availability` | `online`, or `offline` after two missed reads and as the last will |
 | `homeassistant/<component>/<device_id>_<suffix>/config` | Discovery config |
 
 ## Commanding the base
@@ -222,6 +225,19 @@ byte or an extra empty slot is ignored.
 - The base sometimes closes a new link before it sends anything, most often
   just after a command was written to it. The bridge tries once more before it
   counts that as a missed reading.
+- Two missed reads in a row mean the base is away, and the bridge says
+  `offline`. Nothing else can undo that: a broker does not republish what it
+  already holds, so the bridge says `online` itself as soon as the base answers
+  again. Without that the entities stay unavailable however well the readings
+  are going.
+- A base that has been switched off and on has forgotten what it was told, so
+  when a base that had gone quiet answers again the bridge puts the screen unit
+  and the target back on it. It does not re-arm the alarm on the way back: the
+  frame that changes the alarm to audible makes the base beep once, and a base
+  coming back from the mains must not sound like a finished roast. The alarm is
+  armed at start-up, whenever it is changed in Home Assistant, and by the alarm
+  itself when a probe reaches the target. A muted alarm *is* re-sent on the way
+  back, because muting makes no sound.
 
 ## Credits
 

@@ -139,3 +139,32 @@ def test_the_display_unit_is_a_select():
     assert payload["state_topic"] == "bfour/bfour_thermometer/unit/state"
     assert payload["command_topic"] == "bfour/bfour_thermometer/unit/set"
     assert payload["options"] == ["C", "F"]
+
+
+class RecordingClient:
+    """Stands in for paho's client, so publishing can be checked."""
+
+    def __init__(self):
+        self.published = []
+
+    def publish(self, topic, payload=None, qos=0, retain=False):
+        self.published.append((topic, payload, qos, retain))
+
+
+def test_the_bridge_announces_it_can_read_again():
+    from bfour_thermometer.publisher import Publisher
+
+    publisher = Publisher(BASE)
+    publisher.client = RecordingClient()
+    publisher.publish_online()
+    # Retained, so Home Assistant sees it whenever it next looks.
+    assert publisher.client.published == [
+        ("bfour/bfour_thermometer/availability", "online", 1, True)
+    ]
+    publisher.publish_offline()
+    assert publisher.client.published[-1] == (
+        "bfour/bfour_thermometer/availability",
+        "offline",
+        1,
+        True,
+    )

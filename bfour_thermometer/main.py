@@ -118,6 +118,27 @@ def settings_frames(settings: dict, channels: int) -> list[bytes]:
     return frames
 
 
+def recovery_frames(settings: dict, channels: int) -> list[bytes]:
+    """What to put back on a base that has just come back.
+
+    A base that was switched off and on again has forgotten what it was told,
+    so its screen unit and its target go back on it. The alarm's mute flag is
+    re-sent only when it should be muted: the frame that changes it to
+    audible makes the base beep once, and a base returning from the mains must
+    not sound like a finished roast. While the alarm is armed the base's own
+    alarm is left as it is, because this bridge rings the base itself when a
+    probe reaches the target.
+    """
+    frames = [encode_unit(settings["celsius"])]
+    for probe in range(1, channels + 1):
+        frames.append(
+            encode_target(probe, settings["target_c"], celsius=settings["celsius"])
+        )
+    if not settings["alarm_sound"]:
+        frames.append(encode_alarm_sound(False))
+    return frames
+
+
 def state_path_for(config_path: str | Path) -> Path:
     """Where to keep the settings Home Assistant changed, next to config.yaml."""
     return Path(config_path).resolve().parent / "state.json"
@@ -277,6 +298,17 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
         """Write the unit, the target and the alarm, over one Bluetooth link."""
         return await write_to_base(settings_frames(settings, channels))
 
+    async def resume_settings() -> bool:
+        """Put the settings back on a base that has just come back.
+
+        Lighter than a full push: see recovery_frames for why the alarm is
+        not armed here.
+        """
+        if not await write_to_base(recovery_frames(settings, channels)):
+            return False
+        LOGGER.info("base is back: screen unit and target re-sent")
+        return True
+
     async def ring_the_base() -> bool:
         """Beep the base, a run of beeps rather than one.
 
@@ -366,6 +398,7 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
         LOGGER.info("settings written to the base")
 
     failures = 0
+    offline_announced = False
     try:
         while not stop.is_set():
             try:
@@ -381,9 +414,22 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
                 LOGGER.warning("read failed (%d in a row): %s", failures, exc)
                 if failures == OFFLINE_AFTER_FAILURES:
                     publisher.publish_offline()
+                    offline_announced = True
             else:
                 if failures:
                     LOGGER.info("reading again after %d failure(s)", failures)
+                if offline_announced:
+                    # Home Assistant was told the bridge had lost the base, and
+                    # nothing else ever tells it otherwise: without this, every
+                    # entity stays unavailable until the bridge next reconnects,
+                    # however well the reads are going.
+                    publisher.publish_online()
+                    offline_announced = False
+                    if settings_pushed:
+                        # It may have been switched off and on while it was
+                        # quiet, and a base that has just come back has
+                        # forgotten what it was told.
+                        await resume_settings()
                 failures = 0
                 latest = temperatures
                 timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
