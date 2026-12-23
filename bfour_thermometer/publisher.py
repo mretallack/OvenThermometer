@@ -224,7 +224,7 @@ class Publisher:
             LOGGER.error("broker refused the connection: %s", reason_code)
             return
         self.publish_discovery()
-        self.client.publish(self.availability_topic, "online", qos=1, retain=True)
+        self.publish_online()
         if self._settings is not None:
             self.publish_settings(*self._settings)
         for topic in self.command_topics:
@@ -321,6 +321,17 @@ class Publisher:
 
     def publish_offline(self) -> None:
         self.client.publish(self.availability_topic, "offline", qos=1, retain=True)
+
+    def publish_online(self) -> None:
+        """Tell Home Assistant the base can be read again.
+
+        The availability topic is also this client's last will, so a crash
+        takes every entity unavailable on its own. This is the way back: the
+        loop calls it once when a base that had gone quiet answers again.
+        Without it the entities stay unavailable until the next reconnect,
+        however well the readings are coming in.
+        """
+        self.client.publish(self.availability_topic, "online", qos=1, retain=True)
 
     def close(self) -> None:
         try:

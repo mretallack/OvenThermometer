@@ -81,3 +81,30 @@ def test_a_run_of_beeps_is_a_run_of_changes():
     ]
     # A silly count still leaves one beep rather than none.
     assert beep_frames(0) == [b"\x55\x0f\x01", b"\x55\x0f\x00"]
+
+
+def test_a_base_that_comes_back_is_reminded_of_its_unit_and_target():
+    from bfour_thermometer.main import recovery_frames
+
+    frames = recovery_frames({"target_c": 33, "alarm_sound": True, "celsius": True}, 1)
+    # Unit first, then the target: both are inert, so they cannot make a sound.
+    assert frames == [b"\x55\x01\x01", b"\x55\x02\x01\x00\x21"]
+
+
+def test_a_base_that_comes_back_is_not_armed_out_loud():
+    from bfour_thermometer.main import recovery_frames
+
+    # Arming makes the base beep once, and a base that has just come back may
+    # be sitting at the target. Only the mute direction is sent on recovery.
+    frames = recovery_frames({"target_c": 33, "alarm_sound": True, "celsius": True}, 3)
+    assert b"\x55\x0f\x00" not in frames
+    assert b"\x55\x0f\x01" not in frames
+
+
+def test_a_muted_alarm_is_still_muted_on_a_base_that_comes_back():
+    from bfour_thermometer.main import recovery_frames
+
+    frames = recovery_frames({"target_c": 33, "alarm_sound": False, "celsius": False}, 1)
+    # Muting is silent, and a base that came back with its alarm audible has
+    # to be silenced, because Home Assistant says the alarm is off.
+    assert frames == [b"\x55\x01\x00", b"\x55\x02\x01\x00\x5b", b"\x55\x0f\x01"]
