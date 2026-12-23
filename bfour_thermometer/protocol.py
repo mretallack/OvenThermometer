@@ -101,19 +101,33 @@ def encode_unit(celsius: bool = True) -> bytes:
     return bytes([COMMAND_PREFIX, COMMAND_UNIT, 1 if celsius else 0])
 
 
-def encode_target(probe: int, celsius: float) -> bytes:
-    """Set one probe's cooking target, in whole degrees Celsius.
+def encode_target(probe: int, target_c: float, *, celsius: bool = True) -> bytes:
+    """Set one probe's cooking target, given in Celsius.
 
     ``probe`` is 1-based, in the same order the temperature channels come in.
+    The base reads the number in whatever unit its screen shows, so a
+    Fahrenheit screen is sent the converted value, rounded to the whole
+    degree the base accepts. ``target_c`` is always the Celsius value Home
+    Assistant shows, whatever the base's screen says.
     """
     if not MIN_CHANNELS <= probe <= MAX_CHANNELS:
         raise CommandError(f"probe must be {MIN_CHANNELS}..{MAX_CHANNELS}, got {probe}")
-    value = round(celsius)
-    if not MIN_TARGET_C <= value <= MAX_TARGET_C:
-        raise CommandError(f"target must be {MIN_TARGET_C}..{MAX_TARGET_C} C, got {celsius}")
+    if not MIN_TARGET_C <= round(target_c) <= MAX_TARGET_C:
+        raise CommandError(f"target must be {MIN_TARGET_C}..{MAX_TARGET_C} C, got {target_c}")
+    value = round(to_display_units(target_c, celsius))
     return bytes(
         [COMMAND_PREFIX, COMMAND_TARGET, probe, (value >> 8) & 0xFF, value & 0xFF]
     )
+
+
+def to_display_units(celsius_value: float, celsius: bool = True) -> float:
+    """Convert a Celsius number into the unit the base's screen shows.
+
+    Measured on a BF-30: the temperature the base sends is always Celsius,
+    but a target written to it is read in the screen's unit. So 49 while the
+    screen says F is a 49 F target, which is 9.4 C.
+    """
+    return celsius_value if celsius else celsius_value * 9 / 5 + 32
 
 
 def encode_alarm_sound(on: bool = True) -> bytes:

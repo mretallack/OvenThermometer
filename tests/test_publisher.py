@@ -129,3 +129,13 @@ def test_every_entity_belongs_to_one_device():
         for _, body in build_discovery_payloads(BASE)
     }
     assert identifiers == {"bfour_thermometer"}
+
+
+def test_the_display_unit_is_a_select():
+    topic, body = by_component(build_discovery_payloads(BASE))["select"][0]
+    assert topic == "homeassistant/select/bfour_thermometer_display_unit/config"
+    payload = json.loads(body)
+    assert payload["name"] == "Display unit"
+    assert payload["state_topic"] == "bfour/bfour_thermometer/unit/state"
+    assert payload["command_topic"] == "bfour/bfour_thermometer/unit/set"
+    assert payload["options"] == ["C", "F"]

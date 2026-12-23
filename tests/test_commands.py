@@ -8,6 +8,7 @@ from bfour_thermometer.protocol import (
     encode_keepalive,
     encode_target,
     encode_unit,
+    to_display_units,
 )
 
 
@@ -56,3 +57,19 @@ def test_probe_number_is_checked(probe):
 def test_target_outside_the_supported_range_is_rejected(target):
     with pytest.raises(CommandError):
         encode_target(1, target)
+
+
+def test_a_fahrenheit_screen_gets_the_converted_target():
+    # The base reads a target in the unit its screen shows, so a 49 C
+    # target becomes 120 F on a screen set to F.
+    assert encode_target(1, 49, celsius=False) == bytes([0x55, 0x02, 0x01, 0x00, 0x78])
+    # The bound is still the Celsius one: 300 C is the highest it takes.
+    with pytest.raises(CommandError):
+        encode_target(1, 301, celsius=False)
+
+
+def test_display_units_conversion():
+    assert to_display_units(49) == 49
+    assert to_display_units(49, celsius=False) == 120.2
+    assert to_display_units(0, celsius=False) == 32
+    assert to_display_units(100, celsius=False) == 212

@@ -26,3 +26,15 @@ def test_no_probe_fitted_is_never_reached():
 def test_a_target_of_zero_means_no_target():
     assert target_reached((80.0,), 0) is False
     assert target_reached((80.0,), None) is False
+
+
+def test_the_unit_command_is_understood_in_words_or_letters():
+    from bfour_thermometer.main import parse_unit
+
+    assert parse_unit("C") is True
+    assert parse_unit("celsius") is True
+    assert parse_unit("\u00b0C") is True
+    assert parse_unit("F") is False
+    assert parse_unit(" fahrenheit ") is False
+    assert parse_unit("\u00b0F") is False
+    assert parse_unit("kelvin") is None

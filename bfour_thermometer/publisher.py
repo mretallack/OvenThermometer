@@ -8,6 +8,8 @@ Topics, all under the configured base topic:
     <base>/<device_id>/target/set            Home Assistant sets the target here
     <base>/<device_id>/alarm/state           the base's alarm sound, ON or OFF
     <base>/<device_id>/alarm/set             Home Assistant turns the alarm here
+    <base>/<device_id>/unit/state            the base screen's unit, C or F
+    <base>/<device_id>/unit/set              Home Assistant sets the unit here
     <base>/<device_id>/target_reached/state  ON once a probe reaches the target
     <base>/<device_id>/availability          online / offline, retained, also the LWT
 
@@ -128,6 +130,27 @@ def build_discovery_payloads(config: dict) -> list[tuple[str, str]]:
         (f"{discovery_prefix}/switch/{device_id}_alarm/config", json.dumps(alarm))
     )
 
+    # The unit the base's screen shows. It also decides how the base reads a
+    # target written to it, so the bridge keeps the two in step.
+    display_unit = {
+        "name": "Display unit",
+        "unique_id": f"{device_id}_display_unit",
+        "state_topic": f"{base_topic}/{device_id}/unit/state",
+        "command_topic": f"{base_topic}/{device_id}/unit/set",
+        "options": ["C", "F"],
+        "icon": "mdi:thermometer-lines",
+        "entity_category": "config",
+        "availability_topic": availability_topic,
+        "device": device,
+        "origin": origin,
+    }
+    payloads.append(
+        (
+            f"{discovery_prefix}/select/{device_id}_display_unit/config",
+            json.dumps(display_unit),
+        )
+    )
+
     # ON while a probe is at or past the target, which is when the base's
     # own alarm sounds. Handy for a Home Assistant automation.
     reached = {
@@ -162,16 +185,18 @@ class Publisher:
         self.attributes_topic = f"{self.base_topic}/{self.device_id}/attributes"
         self.target_state_topic = f"{self.base_topic}/{self.device_id}/target/state"
         self.alarm_state_topic = f"{self.base_topic}/{self.device_id}/alarm/state"
+        self.unit_state_topic = f"{self.base_topic}/{self.device_id}/unit/state"
         self.target_reached_topic = f"{self.base_topic}/{self.device_id}/target_reached/state"
 
         # Home Assistant writes to these; the bridge listens.
         self.command_topics = {
             f"{self.base_topic}/{self.device_id}/target/set": "target",
             f"{self.base_topic}/{self.device_id}/alarm/set": "alarm",
+            f"{self.base_topic}/{self.device_id}/unit/set": "unit",
         }
         self._command_callback = None
         # The settings the bridge last wrote to the base, if it knows them yet.
-        self._settings: tuple[float, bool] | None = None
+        self._settings: tuple[float, bool, bool] | None = None
 
         self.client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
@@ -268,24 +293,31 @@ class Publisher:
             self.alarm_state_topic, "ON" if on else "OFF", qos=1, retain=True
         )
 
+    def publish_unit(self, celsius: bool) -> None:
+        """Report the unit the base's screen is set to."""
+        self.client.publish(self.unit_state_topic, "C" if celsius else "F", qos=1, retain=True)
+
     def publish_target_reached(self, reached: bool) -> None:
         self.client.publish(
             self.target_reached_topic, "ON" if reached else "OFF", qos=1, retain=True
         )
 
-    def set_settings(self, target_c: float, alarm_sound: bool) -> None:
+    def set_settings(self, target_c: float, alarm_sound: bool, celsius: bool = True) -> None:
         """Publish the settings now, and again after every reconnect.
 
         Call this as soon as the loop knows what the base is set to, so the
-        number and the switch in Home Assistant show real values.
+        number, the switch and the unit all show real values.
         """
-        self.publish_settings(target_c, alarm_sound)
+        self.publish_settings(target_c, alarm_sound, celsius)
 
-    def publish_settings(self, target_c: float, alarm_sound: bool) -> None:
-        """Publish both remembered settings, as Home Assistant sees them."""
-        self._settings = (target_c, alarm_sound)
+    def publish_settings(
+        self, target_c: float, alarm_sound: bool, celsius: bool = True
+    ) -> None:
+        """Publish every setting, as Home Assistant sees them."""
+        self._settings = (target_c, alarm_sound, celsius)
         self.publish_target(target_c)
         self.publish_alarm_sound(alarm_sound)
+        self.publish_unit(celsius)
 
     def publish_offline(self) -> None:
         self.client.publish(self.availability_topic, "offline", qos=1, retain=True)
