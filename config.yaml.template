@@ -5,7 +5,7 @@
 
 # --- MQTT broker ---------------------------------------------------------
 mqtt:
-  broker: mqtt.retallack.org.uk
+  broker: mqtt.example.com
   port: 1883
   username: ""
   password: ""

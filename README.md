@@ -1,4 +1,4 @@
-# bfour-thermometer
+# OvenThermometer
 
 Read a BFOUR wireless meat thermometer over Bluetooth LE on this machine, and
 publish the temperatures to MQTT so Home Assistant picks them up.
@@ -42,7 +42,7 @@ service.
 ## Install
 
 ```bash
-cd ~/git/bfour-thermometer
+cd ~/git/OvenThermometer
 make venv
 cp config.yaml.template config.yaml
 make discover          # scan for the base and note its address
@@ -114,3 +114,7 @@ The value `FFFF` means no probe is fitted on that channel.
 The packet layout and the service and characteristic UUIDs follow the community
 work in [evilpig/ha-bfour-bt5](https://github.com/evilpig/ha-bfour-bt5), which
 is a Home Assistant integration for the same device family.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

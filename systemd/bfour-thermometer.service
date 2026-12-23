@@ -5,8 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/mark/git/bfour-thermometer
-ExecStart=/home/mark/git/bfour-thermometer/venv/bin/python -u -m bfour_thermometer.main
+WorkingDirectory=%h/git/OvenThermometer
+ExecStart=%h/git/OvenThermometer/venv/bin/python -u -m bfour_thermometer.main
 Environment=PYTHONUNBUFFERED=1
 Restart=on-failure
 RestartSec=5
