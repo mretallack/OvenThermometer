@@ -36,13 +36,19 @@ Discovery creates these by themselves. All four belong to one device.
 | --- | --- | --- |
 | `Probe 1` (one per channel) | sensor | The probe temperature in °C |
 | `Target temperature` | number | Sets the cooking target on the base, in whole °C |
-| `Alarm sound` | switch | Turns the base's alarm sound on or off |
+| `Alarm sound` | switch | Mutes or unmutes the base's alarm |
+| `Display unit` | select | Sets the base's screen to °C or °F |
 | `Target reached` | binary sensor | `on` while a probe is at or past the target |
 
 The base shows the target on its own screen, so a change from Home Assistant is
-visible there. The base never reports the target back over Bluetooth, so this
-bridge keeps the last value it wrote in `state.json` (gitignored) and republishes
-it, rather than guessing.
+visible there. The base never reports its target or its alarm setting back over
+Bluetooth, so this bridge keeps the last values it wrote in `state.json`
+(gitignored) and republishes them rather than guessing.
+
+Every setting is written the same way: one Bluetooth link carrying the screen
+unit, then the target it governs, then the alarm sound. That happens at
+start-up, so the base always matches Home Assistant after a restart, and again
+after each change from Home Assistant.
 
 `Target reached` mirrors the reading, so an automation can use it instead of
 listening for the base's beep. It is only a mirror: it does not sound the alarm
@@ -110,8 +116,10 @@ make logs
 | `bfour/<device_id>/attributes` | JSON with every channel and the time |
 | `bfour/<device_id>/target/state` | The target written to the base, whole °C |
 | `bfour/<device_id>/target/set` | Set the target (this bridge listens) |
-| `bfour/<device_id>/alarm/state` | `ON` or `OFF` for the base's alarm sound |
+| `bfour/<device_id>/alarm/state` | `ON` or `OFF` for the base's alarm |
 | `bfour/<device_id>/alarm/set` | Set the alarm sound (this bridge listens) |
+| `bfour/<device_id>/unit/state` | `C` or `F`, the base screen's unit |
+| `bfour/<device_id>/unit/set` | Set the base's screen unit (this bridge listens) |
 | `bfour/<device_id>/target_reached/state` | `ON` once a probe is at the target |
 | `bfour/<device_id>/availability` | `online` or `offline`, retained |
 | `homeassistant/<component>/<device_id>_<suffix>/config` | Discovery config |
@@ -126,9 +134,24 @@ documents it for the BF-60; the BF-30 takes the same commands.
 | Bytes | Meaning |
 | --- | --- |
 | `55 01 01` / `55 01 00` | Show Celsius / Fahrenheit on the base |
-| `55 02 <probe> <hi> <lo>` | Set a probe's target, whole °C, big-endian |
+| `55 02 <probe> <hi> <lo>` | Set a probe's target, in the screen's unit |
 | `55 0f 00` / `55 0f 01` | Alarm audible / alarm muted |
 | `55 04 00` | Keep-alive, every few minutes while a link is held open |
+
+The unit matters more than it looks, and it was measured on a BF-30 rather than
+assumed:
+
+- The temperature the base **reports** is always tenths of a degree Celsius,
+  whatever its screen shows. Switching the screen to °F left the notification
+  frame reporting the same Celsius number.
+- The target it **accepts** is read in whatever unit its screen shows. With the
+  screen in °F, writing `55 02 01 00 31` set a 49 °F target (9.4 °C), and the
+  base tripped its alarm at once because the probe was well above that.
+
+So the bridge keeps Home Assistant in Celsius and converts for the base: a
+49 °C target on a Fahrenheit screen is sent as 120. It writes the screen unit
+first in the same link, so the target is always read in the unit the bridge
+thinks it is.
 
 The alarm byte is a **mute** flag, so it reads backwards: `00` is the audible
 value. The reference writes `55 0f 01` on its "alarm sound" switch, which mutes
@@ -178,8 +201,12 @@ byte or an extra empty slot is ignored.
   only when it needs to find the base, then connects straight to the address.
 - `bluetooth.channels` must match reality. If it is set too high, the decoder
   waits for bytes that never come. Set it to the channel count the base shows.
-- The base's alarm sounds until its front button is pressed. Muting it from
-  Home Assistant does the same job from a distance.
+- The base's alarm sounds until its front button is pressed. Pressing that
+  button silenced the alarm in testing; the bridge's `Alarm sound` switch is
+  the way to mute it from Home Assistant, and every write leaves the base
+  armed for the next time.
+- The keep-alive command is only needed while a link is held open. This bridge
+  connects, reads or writes, and disconnects, so it never sends one.
 - The base sometimes closes a new link before it sends anything, most often
   just after a command was written to it. The bridge tries once more before it
   counts that as a missed reading.

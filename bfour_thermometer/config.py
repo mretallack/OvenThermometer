@@ -37,6 +37,12 @@ DEFAULTS: dict[str, Any] = {
         # Whether the base's alarm sound is on.
         "alarm_sound": True,
     },
+    "display": {
+        # The unit the base's screen shows. The bridge keeps its own reading
+        # in Celsius either way; this only changes the screen and the unit
+        # the base reads a target in.
+        "celsius": True,
+    },
     "poll_seconds": 30,
     "resolve_timeout": 20,
     "packet_timeout": 45,
@@ -95,6 +101,9 @@ def _validate(config: dict) -> None:
         raise ConfigError(
             f"cooking.target_c must be a number from {MIN_TARGET_C} to {MAX_TARGET_C}"
         )
+
+    if not isinstance(config["display"]["celsius"], bool):
+        raise ConfigError("display.celsius must be true (C) or false (F)")
 
 
 def has_address(config: dict) -> bool:

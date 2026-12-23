@@ -44,6 +44,16 @@ cooking:
   # remembered in state.json.
   alarm_sound: true
 
+# --- Base screen ---------------------------------------------------------
+display:
+  # The unit the base's own screen shows: true for Celsius, false for
+  # Fahrenheit. Home Assistant stays in Celsius either way, sensors and
+  # target alike; this only changes the base.
+  #
+  # It does decide how the base reads a target, so the bridge converts for
+  # it: with a Fahrenheit screen, a 49 C target is sent as 120.
+  celsius: true
+
 # --- Timing --------------------------------------------------------------
 # How often to read the base, in seconds.
 poll_seconds: 30

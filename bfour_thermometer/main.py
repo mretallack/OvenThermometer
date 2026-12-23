@@ -30,7 +30,13 @@ from .ble_reader import (
     read_once,
     write_command,
 )
-from .protocol import CommandError, encode_alarm_sound, encode_target
+from .protocol import (
+    CommandError,
+    encode_alarm_sound,
+    encode_target,
+    encode_unit,
+    to_display_units,
+)
 from .publisher import Publisher
 from .state import StateStore
 
@@ -75,13 +81,24 @@ def state_path_for(config_path: str | Path) -> Path:
 
 
 def load_settings(config: dict, store: StateStore) -> dict:
-    """The target and alarm setting, from state.json where it exists."""
+    """The target, alarm and unit setting, from state.json where it exists."""
     return store.load(
         {
             "target_c": int(round(float(config["cooking"]["target_c"]))),
             "alarm_sound": bool(config["cooking"]["alarm_sound"]),
+            "celsius": bool(config["display"]["celsius"]),
         }
     )
+
+
+def parse_unit(payload: str) -> bool | None:
+    """True for Celsius and False for Fahrenheit; None if it makes no sense."""
+    value = payload.strip().lower()
+    if value in {"c", "celsius", "\u00b0c"}:
+        return True
+    if value in {"f", "fahrenheit", "\u00b0f"}:
+        return False
+    return None
 
 
 async def cmd_discover(timeout: float) -> int:
@@ -120,6 +137,7 @@ async def cmd_once(config: dict, settings: dict) -> int:
         shown = "--.-" if value is None else f"{value:.1f}"
         print(f"Channel {index + 1}: {shown} \u00b0C")
     print(f"Target: {settings['target_c']} \u00b0C")
+    print("Screen unit: \u00b0" + ("C" if settings["celsius"] else "F"))
     print("Target reached: " + ("yes" if target_reached(temperatures, settings["target_c"]) else "no"))
     return 0
 
@@ -131,21 +149,26 @@ async def cmd_set_target(config: dict, target_c: float, store: StateStore, setti
         return 2
     channels = int(config["bluetooth"]["channels"])
     try:
-        frames = [encode_target(probe, target_c) for probe in range(1, channels + 1)]
+        frames = [encode_unit(settings["celsius"])] + [
+            encode_target(probe, target_c, celsius=settings["celsius"])
+            for probe in range(1, channels + 1)
+        ]
     except CommandError as exc:
         print(f"Target not sent: {exc}")
         return 2
     try:
-        for frame in frames:
-            await write_command(
-                address, frame, resolve_timeout=float(config["resolve_timeout"])
-            )
+        await write_command(
+            address, frames, resolve_timeout=float(config["resolve_timeout"])
+        )
     except (ThermometerNotFound, ThermometerUnavailable) as exc:
         print(f"Target not sent: {exc}")
         return 1
     settings["target_c"] = round(target_c)
     store.save(settings)
+    unit = "C" if settings["celsius"] else "F"
+    shown = to_display_units(target_c, settings["celsius"])
     print(f"Sent target {settings['target_c']} \u00b0C to the base at {address}.")
+    print(f"Its screen is set to \u00b0{unit}, so it will show {round(shown)} \u00b0{unit}.")
     return 0
 
 
@@ -175,55 +198,94 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
     publisher.subscribe_commands(
         lambda kind, payload: loop.call_soon_threadsafe(commands.put_nowait, (kind, payload))
     )
-    publisher.set_settings(settings["target_c"], settings["alarm_sound"])
+    publisher.set_settings(
+        settings["target_c"], settings["alarm_sound"], settings["celsius"]
+    )
 
-    async def write_to_base(payload: bytes) -> bool:
-        """Send one command on the shared link; False when the base is away."""
+    async def write_to_base(payloads: bytes | list[bytes]) -> bool:
+        """Send commands on the shared link; False when the base is away."""
         async with ble_lock:
             try:
-                await write_command(address, payload, resolve_timeout=resolve_timeout)
+                await write_command(address, payloads, resolve_timeout=resolve_timeout)
             except (ThermometerNotFound, ThermometerUnavailable) as exc:
-                LOGGER.warning("could not send %s: %s", payload.hex(" "), exc)
+                shown = payloads.hex(" ") if isinstance(payloads, bytes) else ", ".join(
+                    item.hex(" ") for item in payloads
+                )
+                LOGGER.warning("could not send %s: %s", shown, exc)
                 return False
         return True
 
+    def settings_frames() -> list[bytes]:
+        """The base's settings, in the order it has to hear them.
+
+        The screen unit comes first, because that is the unit the base reads
+        the target in. The alarm sound comes last and is always sent, so the
+        base is armed whenever it reaches the target.
+        """
+        frames = [encode_unit(settings["celsius"])]
+        for probe in range(1, channels + 1):
+            frames.append(
+                encode_target(probe, settings["target_c"], celsius=settings["celsius"])
+            )
+        frames.append(encode_alarm_sound(settings["alarm_sound"]))
+        return frames
+
+    async def push_settings() -> bool:
+        """Write the unit, the target and the alarm, over one Bluetooth link."""
+        return await write_to_base(settings_frames())
+
+    def publish_settings() -> None:
+        publisher.publish_settings(
+            settings["target_c"], settings["alarm_sound"], settings["celsius"]
+        )
+
     async def handle_commands() -> None:
-        nonlocal reached
+        nonlocal reached, settings_pushed
         while True:
             kind, payload = await commands.get()
             if kind == "target":
                 try:
                     target_c = float(payload)
-                    frames = [
-                        encode_target(probe, target_c) for probe in range(1, channels + 1)
-                    ]
+                    # Check before touching the base, so a silly value leaves
+                    # both ends exactly as they were.
+                    for probe in range(1, channels + 1):
+                        encode_target(probe, target_c, celsius=settings["celsius"])
                 except (ValueError, CommandError) as exc:
                     LOGGER.warning("ignoring target command %r: %s", payload, exc)
-                    publisher.publish_target(settings["target_c"])
+                    publish_settings()
                     continue
-                sent = True
-                for frame in frames:
-                    if not await write_to_base(frame):
-                        sent = False
-                        break
-                if sent:
-                    settings["target_c"] = round(target_c)
-                    store.save(settings)
-                    LOGGER.info("target on the base is now %d \u00b0C", settings["target_c"])
-                    # The base sounds its alarm from the reading it already
-                    # has, so the reached state can change right now.
-                    reached = target_reached(latest, settings["target_c"])
-                    publisher.publish_target_reached(reached)
-                # Either way, report what the base is actually set to, so the
-                # number in Home Assistant never drifts from reality.
-                publisher.publish_target(settings["target_c"])
+                settings["target_c"] = round(target_c)
             elif kind == "alarm":
-                on = payload.strip().upper() in ON_VALUES
-                if await write_to_base(encode_alarm_sound(on)):
-                    settings["alarm_sound"] = on
-                    store.save(settings)
-                    LOGGER.info("alarm sound on the base is now %s", "on" if on else "off")
-                publisher.publish_alarm_sound(settings["alarm_sound"])
+                settings["alarm_sound"] = payload.strip().upper() in ON_VALUES
+            elif kind == "unit":
+                celsius = parse_unit(payload)
+                if celsius is None:
+                    LOGGER.warning("ignoring unit command %r", payload)
+                    publisher.publish_unit(settings["celsius"])
+                    continue
+                settings["celsius"] = celsius
+            else:  # pragma: no cover - the topic map only knows the three above
+                continue
+
+            if await push_settings():
+                settings_pushed = True
+                store.save(settings)
+                unit = "C" if settings["celsius"] else "F"
+                LOGGER.info(
+                    "base settings: target %d \u00b0C (shown as %d \u00b0%s), alarm %s, screen \u00b0%s",
+                    settings["target_c"],
+                    round(to_display_units(settings["target_c"], settings["celsius"])),
+                    unit,
+                    "audible" if settings["alarm_sound"] else "muted",
+                    unit,
+                )
+                # The base alarms from the reading it already has, so the
+                # reached state can change right now.
+                reached = target_reached(latest, settings["target_c"])
+                publisher.publish_target_reached(reached)
+            # Whether the write worked or not, report what the base now holds,
+            # so nothing in Home Assistant drifts from what the base has.
+            publish_settings()
 
     worker = asyncio.create_task(handle_commands())
     LOGGER.info(
@@ -233,6 +295,13 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
         poll_seconds,
         settings["target_c"],
     )
+
+    # Put the remembered settings on the base at start-up, so its screen and
+    # its target match what Home Assistant shows. If the base is away, the
+    # first good reading tries again.
+    settings_pushed = await push_settings()
+    if settings_pushed:
+        LOGGER.info("settings written to the base")
 
     failures = 0
     try:
@@ -269,6 +338,10 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
                 )
                 publisher.publish_readings(temperatures, timestamp)
                 publisher.publish_target_reached(reached)
+                if not settings_pushed:
+                    # The base was away when the loop started: try again now
+                    # that it is clearly awake.
+                    settings_pushed = await push_settings()
 
             try:
                 await asyncio.wait_for(stop.wait(), timeout=poll_seconds)

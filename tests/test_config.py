@@ -73,3 +73,15 @@ def test_a_silly_target_is_rejected(tmp_path):
     with pytest.raises(config_module.ConfigError) as excinfo:
         config_module.load_config(path)
     assert "cooking.target_c" in str(excinfo.value)
+
+
+def test_the_screen_unit_defaults_to_celsius(tmp_path):
+    path = write(tmp_path, "bluetooth:\n  address: AA:BB:CC:DD:EE:FF\n")
+    assert config_module.load_config(path)["display"]["celsius"] is True
+
+
+def test_a_silly_unit_is_rejected(tmp_path):
+    path = write(tmp_path, "display:\n  celsius: maybe\n")
+    with pytest.raises(config_module.ConfigError) as excinfo:
+        config_module.load_config(path)
+    assert "display.celsius" in str(excinfo.value)

@@ -46,6 +46,9 @@ class LinkDropped(ThermometerUnavailable):
 # Seconds to wait before a second attempt at a link that dropped.
 RETRY_DELAY = 1.0
 
+# Seconds between the commands of one run, so the base keeps up.
+WRITE_GAP = 0.3
+
 
 def _characteristic(client, uuid: str):
     """Return one characteristic of the base's own service, or None."""
@@ -162,16 +165,22 @@ async def _read_packet(
 
 async def write_command(
     address: str,
-    payload: bytes,
+    payload: bytes | list[bytes],
     *,
     resolve_timeout: float = 20.0,
     device=None,
+    gap: float = WRITE_GAP,
 ) -> None:
-    """Send one command to the base, then disconnect.
+    """Send one command, or a short run of them, then disconnect.
 
     The base holds one link at a time, so this connects, writes, and lets go
-    again, the same way a read does.
+    again, the same way a read does. A run of commands shares one link,
+    because the base's settings belong together: its screen unit decides how
+    it reads the target that follows.
     """
+    payloads = [bytes(payload)] if isinstance(payload, (bytes, bytearray)) else [
+        bytes(item) for item in payload
+    ]
     if device is None:
         device = await resolve(address, resolve_timeout)
 
@@ -187,8 +196,11 @@ async def write_command(
             raise ThermometerUnavailable(
                 f"{address} does not offer the expected {SERVICE_UUID} / {WRITE_UUID} service"
             )
-        await client.write_gatt_char(characteristic, payload, response=True)
-        LOGGER.info("sent %s to %s", payload.hex(" "), address)
+        for index, chunk in enumerate(payloads):
+            if index:
+                await asyncio.sleep(gap)
+            await client.write_gatt_char(characteristic, chunk, response=True)
+            LOGGER.info("sent %s to %s", chunk.hex(" "), address)
     finally:
         try:
             await client.disconnect()
