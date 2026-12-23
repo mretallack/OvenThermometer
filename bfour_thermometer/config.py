@@ -36,6 +36,14 @@ DEFAULTS: dict[str, Any] = {
         "target_c": 49,
         # Whether the base's alarm sound is on.
         "alarm_sound": True,
+        # The base beeps once for each change to audible, so one beep is all
+        # a single command buys. This is how many beeps a crossing is worth.
+        "alarm_beeps": 6,
+        # Seconds between those beeps.
+        "alarm_beep_gap": 1.0,
+        # While a probe stays at or above the target, beep again this often.
+        # 0 never repeats. Turning the Alarm sound switch off stops it.
+        "alarm_repeat_seconds": 60,
     },
     "display": {
         # The unit the base's screen shows. The bridge keeps its own reading
@@ -104,6 +112,16 @@ def _validate(config: dict) -> None:
 
     if not isinstance(config["display"]["celsius"], bool):
         raise ConfigError("display.celsius must be true (C) or false (F)")
+
+    beeps = config["cooking"]["alarm_beeps"]
+    if not isinstance(beeps, int) or not 1 <= beeps <= 30:
+        raise ConfigError("cooking.alarm_beeps must be a whole number from 1 to 30")
+    gap = config["cooking"]["alarm_beep_gap"]
+    if not isinstance(gap, (int, float)) or not 0.2 <= float(gap) <= 5:
+        raise ConfigError("cooking.alarm_beep_gap must be a number of seconds from 0.2 to 5")
+    repeat = config["cooking"]["alarm_repeat_seconds"]
+    if not isinstance(repeat, (int, float)) or not 0 <= float(repeat) <= 3600:
+        raise ConfigError("cooking.alarm_repeat_seconds must be 0 (never) to 3600 seconds")
 
 
 def has_address(config: dict) -> bool:

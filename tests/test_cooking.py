@@ -65,3 +65,19 @@ def test_every_setting_is_written_in_one_go_in_the_right_order():
     # A Fahrenheit screen gets the converted target.
     fahrenheit = settings_frames({"target_c": 33, "alarm_sound": False, "celsius": False}, 1)
     assert fahrenheit == [b"\x55\x01\x00", b"\x55\x02\x01\x00\x5b", b"\x55\x0f\x01"]
+
+
+def test_a_run_of_beeps_is_a_run_of_changes():
+    from bfour_thermometer.main import beep_frames
+
+    # The base beeps once per change to audible, so three beeps is six frames.
+    assert beep_frames(3) == [
+        b"\x55\x0f\x01",
+        b"\x55\x0f\x00",
+        b"\x55\x0f\x01",
+        b"\x55\x0f\x00",
+        b"\x55\x0f\x01",
+        b"\x55\x0f\x00",
+    ]
+    # A silly count still leaves one beep rather than none.
+    assert beep_frames(0) == [b"\x55\x0f\x01", b"\x55\x0f\x00"]

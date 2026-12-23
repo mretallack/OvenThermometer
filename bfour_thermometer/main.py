@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import config as config_module
 from .ble_reader import (
+    WRITE_GAP,
     ThermometerNotFound,
     ThermometerUnavailable,
     discover,
@@ -87,6 +88,19 @@ def alarm_frames(audible: bool) -> list[bytes]:
     if not audible:
         return [encode_alarm_sound(False)]
     return [encode_alarm_sound(False), encode_alarm_sound(True)]
+
+
+def beep_frames(beeps: int) -> list[bytes]:
+    """Frames for a run of beeps, one per change to audible.
+
+    The base beeps once for each change, so this is what an alarm actually
+    sounds like: muted, audible, muted, audible, and so on. Turned into
+    seconds by ``alarm_beep_gap`` on the way out.
+    """
+    frames: list[bytes] = []
+    for _ in range(max(1, beeps)):
+        frames += alarm_frames(True)
+    return frames
 
 
 def settings_frames(settings: dict, channels: int) -> list[bytes]:
@@ -207,6 +221,10 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
     poll_seconds = float(config["poll_seconds"])
     resolve_timeout = float(config["resolve_timeout"])
     packet_timeout = float(config["packet_timeout"])
+    cooking = config["cooking"]
+    alarm_beeps = int(cooking.get("alarm_beeps", 6))
+    alarm_beep_gap = float(cooking.get("alarm_beep_gap", 1.0))
+    alarm_repeat_seconds = float(cooking.get("alarm_repeat_seconds", 60))
 
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
@@ -226,6 +244,9 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
     # Whether the last reading was already at the target, so the base is told
     # to sound once per crossing rather than on every poll.
     was_reached = False
+    # When the base was last rung, so the alarm can repeat while the probe
+    # stays at the target.
+    last_ring = 0.0
 
     publisher.subscribe_commands(
         lambda kind, payload: loop.call_soon_threadsafe(commands.put_nowait, (kind, payload))
@@ -234,11 +255,16 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
         settings["target_c"], settings["alarm_sound"], settings["celsius"]
     )
 
-    async def write_to_base(payloads: bytes | list[bytes]) -> bool:
+    async def write_to_base(payloads: bytes | list[bytes], gap: float | None = None) -> bool:
         """Send commands on the shared link; False when the base is away."""
         async with ble_lock:
             try:
-                await write_command(address, payloads, resolve_timeout=resolve_timeout)
+                await write_command(
+                    address,
+                    payloads,
+                    resolve_timeout=resolve_timeout,
+                    gap=gap if gap else WRITE_GAP,
+                )
             except (ThermometerNotFound, ThermometerUnavailable) as exc:
                 shown = payloads.hex(" ") if isinstance(payloads, bytes) else ", ".join(
                     item.hex(" ") for item in payloads
@@ -252,8 +278,17 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
         return await write_to_base(settings_frames(settings, channels))
 
     async def ring_the_base() -> bool:
-        """Make the base sound its alarm now, by muting then unmuting it."""
-        return await write_to_base(alarm_frames(True))
+        """Beep the base, a run of beeps rather than one.
+
+        The base beeps once per change to audible, so a single command is a
+        single short beep. An alarm is a run of them.
+        """
+        # Two frames per beep, so half the requested gap between frames.
+        gap = max(0.2, alarm_beep_gap / 2)
+        if not await write_to_base(beep_frames(alarm_beeps), gap=gap):
+            return False
+        LOGGER.info("beeped the base %d time(s)", alarm_beeps)
+        return True
 
     def publish_settings() -> None:
         publisher.publish_settings(
@@ -261,7 +296,7 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
         )
 
     async def handle_commands() -> None:
-        nonlocal reached, settings_pushed, was_reached
+        nonlocal reached, settings_pushed, was_reached, last_ring
         while True:
             kind, payload = await commands.get()
             if kind == "target":
@@ -301,8 +336,13 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
                     unit,
                 )
                 # The base alarms from the reading it already has, so the
-                # reached state can change right now.
+                # reached state can change right now, and if the target moved
+                # below the probe that is a crossing like any other.
+                reached_before = reached
                 reached = target_reached(latest, settings["target_c"])
+                if reached and not reached_before and settings["alarm_sound"]:
+                    if await ring_the_base():
+                        last_ring = loop.time()
                 was_reached = reached
                 publisher.publish_target_reached(reached)
             # Whether the write worked or not, report what the base now holds,
@@ -356,12 +396,18 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
                 # target became in the meantime.
                 target_now = settings["target_c"]
                 reached = target_reached(temperatures, target_now)
-                if reached and not was_reached and settings["alarm_sound"]:
-                    # The base does not always sound off its own bat, so make
-                    # it sound now that the probe is there. This is the same
-                    # change the alarm switch makes, which is what it hears.
-                    if await ring_the_base():
-                        LOGGER.info("told the base to sound its alarm")
+                now = loop.time()
+                if reached and settings["alarm_sound"]:
+                    if not was_reached:
+                        # A probe has just reached the target: this is the alarm.
+                        if await ring_the_base():
+                            last_ring = now
+                    elif alarm_repeat_seconds > 0 and now - last_ring >= alarm_repeat_seconds:
+                        # Still at the target and nothing has stopped it, so
+                        # say so again: the base's own alarm does not latch,
+                        # and its front button is not visible from here.
+                        if await ring_the_base():
+                            last_ring = now
                 was_reached = reached
                 LOGGER.info(
                     "%s \u00b0C (target %d \u00b0C: %s) at %s",
