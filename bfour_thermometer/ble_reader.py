@@ -34,6 +34,19 @@ class ThermometerUnavailable(RuntimeError):
     """The base was found but no usable temperature arrived."""
 
 
+class LinkDropped(ThermometerUnavailable):
+    """The base closed the link before it sent a temperature.
+
+    It does this now and then, more often just after the bridge has written a
+    command. One more try usually gets a reading, so it is worth telling apart
+    from a base that is simply not there.
+    """
+
+
+# Seconds to wait before a second attempt at a link that dropped.
+RETRY_DELAY = 1.0
+
+
 def _characteristic(client, uuid: str):
     """Return one characteristic of the base's own service, or None."""
     for service in client.services:
@@ -59,18 +72,45 @@ async def read_once(
     resolve_timeout: float = 20.0,
     packet_timeout: float = 45.0,
     device=None,
+    attempts: int = 2,
 ) -> tuple[float | None, ...]:
     """Read one temperature packet from the base.
 
     Returns one temperature per channel in Celsius, with None where no
     probe is fitted. Raises ThermometerNotFound when the base is absent,
     and ThermometerUnavailable when it is present but silent.
+
+    A link the base drops before sending anything is tried again, up to
+    ``attempts`` times, because the base does that now and then straight
+    after a connect.
     """
     if device is None:
         device = await resolve(address, resolve_timeout)
 
+    last_error: ThermometerUnavailable | None = None
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            return await _read_packet(device, address, channels, packet_timeout)
+        except LinkDropped as exc:
+            last_error = exc
+            if attempt >= max(1, attempts):
+                break
+            LOGGER.debug("link dropped (%s); trying once more", exc)
+            await asyncio.sleep(RETRY_DELAY)
+    assert last_error is not None
+    raise last_error
+
+
+async def _read_packet(
+    device,
+    address: str,
+    channels: int,
+    packet_timeout: float,
+) -> tuple[float | None, ...]:
+    """Connect, wait for one packet, and disconnect again."""
     packet: bytearray | None = None
     received = asyncio.Event()
+    dropped = False
 
     def on_notify(_characteristic, payload: bytearray) -> None:
         nonlocal packet
@@ -82,7 +122,12 @@ async def read_once(
         packet = payload
         received.set()
 
-    client = BleakClient(device, disconnected_callback=lambda _c: received.set())
+    def on_disconnect(_client) -> None:
+        nonlocal dropped
+        dropped = True
+        received.set()
+
+    client = BleakClient(device, disconnected_callback=on_disconnect)
     try:
         await client.connect()
     except (BleakError, OSError, asyncio.TimeoutError) as exc:
@@ -104,7 +149,9 @@ async def read_once(
             ) from exc
 
         if packet is None:
-            raise ThermometerUnavailable(f"{address} disconnected before a packet arrived")
+            if dropped:
+                raise LinkDropped(f"{address} disconnected before a packet arrived")
+            raise ThermometerUnavailable(f"{address} sent nothing before the wait ended")
         return parse_temperatures(bytes(packet), channels)
     finally:
         try:
