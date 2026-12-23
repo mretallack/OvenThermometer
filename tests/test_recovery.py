@@ -74,37 +74,51 @@ class FakePublisher:
         self.calls.append("close")
 
 
-def play(monkeypatch, tmp_path, script, settings=None):
+def play(monkeypatch, tmp_path, script, settings=None, store=None, sends=(), write_error=None):
     """Run the loop over a scripted set of reads; report what it did.
 
-    ``script`` holds one entry per read: a temperature, or None for a base
-    that cannot be found. The last entry repeats for every read after it.
+    ``script`` holds one entry per read: a temperature, None for a base that
+    cannot be found, or an exception to raise instead of reading. The last
+    entry repeats for every read after it. ``sends`` holds commands as Home
+    Assistant would publish them, as (kind, payload) pairs, and ``write_error``
+    is raised by the first write to the base.
     """
     publisher = FakePublisher()
     writes: list = []
     reads = {"n": 0}
+    written = {"n": 0}
 
     async def fake_read_once(address, channels, **kwargs):
         index = reads["n"]
         reads["n"] = index + 1
         step = script[index] if index < len(script) else script[-1]
+        if isinstance(step, BaseException):
+            raise step
         if step is None:
             raise main.ThermometerUnavailable("no device advertising")
         return (step,) * channels
 
     async def fake_write_command(address, payloads, **kwargs):
+        if write_error is not None and written["n"] == 0:
+            written["n"] = 1
+            raise write_error
+        written["n"] += 1
         writes.append(payloads)
 
     monkeypatch.setattr(main, "read_once", fake_read_once)
     monkeypatch.setattr(main, "write_command", fake_write_command)
 
-    store = StateStore(tmp_path / "state.json")
+    if store is None:
+        store = StateStore(tmp_path / "state.json")
     remembered = settings or {"target_c": 33, "alarm_sound": True, "celsius": True}
 
     async def scenario():
         task = asyncio.create_task(main.run_loop(CONFIG, publisher, store, remembered))
         try:
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.05)
+            for kind, payload in sends:
+                publisher.callback(kind, payload)
+            await asyncio.sleep(0.15)
         finally:
             task.cancel()
             try:
@@ -164,3 +178,78 @@ def test_one_missed_read_is_not_an_offline(monkeypatch, tmp_path):
     assert "online" not in publisher.calls
     # And nothing is re-sent to a base that never went away.
     assert len(writes) == 1
+
+
+# The Bluetooth plumbing breaking underneath the bridge, rather than the base
+# being away. It arrives as a plain error no reader knows about, and used to
+# end the whole run.
+
+
+class FlakyStore(StateStore):
+    """A store that fails its first write, then works."""
+
+    def __init__(self, path):
+        super().__init__(path)
+        self.failures = 1
+
+    def save(self, settings):
+        if self.failures:
+            self.failures -= 1
+            raise OSError("the disk went away")
+        super().save(settings)
+
+
+def test_an_unknown_error_does_not_stop_the_loop(monkeypatch, tmp_path):
+    # EOFError from dbus-fast, when the D-Bus socket closes mid-scan.
+    publisher, _writes = play(
+        monkeypatch, tmp_path, [EOFError("D-Bus socket closed"), None, 30.0]
+    )
+
+    # It is treated as a miss, and the loop carries on reading.
+    assert publisher.calls.count("readings") > 5
+    assert publisher.calls[-1] == "close"
+
+
+def test_two_unknown_errors_in_a_row_say_the_base_is_offline(monkeypatch, tmp_path):
+    publisher, _writes = play(
+        monkeypatch, tmp_path, [EOFError("one"), EOFError("two"), 30.0, 30.0]
+    )
+
+    # No reading in hand is the same truth to Home Assistant either way.
+    assert publisher.calls.count("offline") == 1
+    assert publisher.calls.count("online") == 1
+
+
+def test_a_start_up_write_that_goes_wrong_does_not_stop_the_loop(monkeypatch, tmp_path):
+    # Where every one of the live crashes happened: the settings go on the
+    # base before the first reading, and the scan underneath them can break.
+    publisher, writes = play(
+        monkeypatch, tmp_path, [30.0], write_error=EOFError("D-Bus socket closed")
+    )
+
+    assert publisher.calls.count("readings") > 5
+    assert publisher.calls[-1] == "close"
+    # The first good reading tries the settings again, and they went on.
+    assert len(writes) == 1
+    assert writes[0] == [
+        encode_unit(True),
+        encode_target(1, 33, celsius=True),
+        b"\x55\x0f\x01",
+        b"\x55\x0f\x00",
+    ]
+
+
+def test_a_command_that_goes_wrong_does_not_stop_later_commands(monkeypatch, tmp_path):
+    publisher, writes = play(
+        monkeypatch,
+        tmp_path,
+        [30.0],
+        store=FlakyStore(tmp_path / "state.json"),
+        sends=[("target", "40"), ("target", "45")],
+    )
+
+    # The start-up push, then one per command: the second command was still
+    # handled after the first one blew up on the way to the state file.
+    assert len(writes) == 3
+    assert encode_target(1, 45, celsius=True) in writes[2]
+    assert publisher.calls[-1] == "close"

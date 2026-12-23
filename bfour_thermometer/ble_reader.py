@@ -49,6 +49,19 @@ RETRY_DELAY = 1.0
 # Seconds between the commands of one run, so the base keeps up.
 WRITE_GAP = 0.3
 
+# Everything that means "the Bluetooth plumbing let this call down" rather than
+# "the base said no".
+#
+# The base is reached through BlueZ, which talks over D-Bus. When that socket
+# closes in the middle of a call, dbus-fast's reader comes back with a plain
+# EOFError instead of a BleakError, and the socket errors beside it are just as
+# plain. A caller cannot tell them apart from "no reading this time", so each
+# one is translated into ThermometerUnavailable and left to the retry the
+# bridge already does. Untranslated, one of them ends the whole run: the
+# service is restarted by systemd a few seconds later, and if the socket is
+# still bad, it dies again the moment it next scans.
+TRANSPORT_ERRORS = (BleakError, OSError, EOFError)
+
 
 def _characteristic(client, uuid: str):
     """Return one characteristic of the base's own service, or None."""
@@ -61,8 +74,17 @@ def _characteristic(client, uuid: str):
 
 
 async def resolve(address: str, timeout: float = 20.0):
-    """Find a connectable device for this address by scanning briefly."""
-    device = await BleakScanner.find_device_by_address(address, timeout=timeout)
+    """Find a connectable device for this address by scanning briefly.
+
+    A scan that fails because the Bluetooth plumbing underneath it broke is
+    reported the same way as a base that is not there: the caller retries.
+    """
+    try:
+        device = await BleakScanner.find_device_by_address(address, timeout=timeout)
+    except TRANSPORT_ERRORS as exc:
+        raise ThermometerUnavailable(
+            f"could not scan for {address} within {timeout:g}s: {exc!r}"
+        ) from exc
     if device is None:
         raise ThermometerNotFound(f"no device advertising as {address} within {timeout:g}s")
     return device
@@ -133,8 +155,8 @@ async def _read_packet(
     client = BleakClient(device, disconnected_callback=on_disconnect)
     try:
         await client.connect()
-    except (BleakError, OSError, asyncio.TimeoutError) as exc:
-        raise ThermometerUnavailable(f"could not connect to {address}: {exc}") from exc
+    except TRANSPORT_ERRORS as exc:
+        raise ThermometerUnavailable(f"could not connect to {address}: {exc!r}") from exc
 
     try:
         characteristic = _characteristic(client, NOTIFY_UUID)
@@ -156,10 +178,18 @@ async def _read_packet(
                 raise LinkDropped(f"{address} disconnected before a packet arrived")
             raise ThermometerUnavailable(f"{address} sent nothing before the wait ended")
         return parse_temperatures(bytes(packet), channels)
+    except ThermometerUnavailable:
+        # Already says what went wrong, including LinkDropped, which the
+        # caller retries.
+        raise
+    except TRANSPORT_ERRORS as exc:
+        raise ThermometerUnavailable(
+            f"lost the link to {address} before a packet arrived: {exc!r}"
+        ) from exc
     finally:
         try:
             await client.disconnect()
-        except (BleakError, OSError):
+        except TRANSPORT_ERRORS:
             LOGGER.debug("disconnect from %s failed", address, exc_info=True)
 
 
@@ -187,8 +217,8 @@ async def write_command(
     client = BleakClient(device, timeout=resolve_timeout)
     try:
         await client.connect()
-    except (BleakError, OSError, asyncio.TimeoutError) as exc:
-        raise ThermometerUnavailable(f"could not connect to {address}: {exc}") from exc
+    except TRANSPORT_ERRORS as exc:
+        raise ThermometerUnavailable(f"could not connect to {address}: {exc!r}") from exc
 
     try:
         characteristic = _characteristic(client, WRITE_UUID)
@@ -201,10 +231,16 @@ async def write_command(
                 await asyncio.sleep(gap)
             await client.write_gatt_char(characteristic, chunk, response=True)
             LOGGER.info("sent %s to %s", chunk.hex(" "), address)
+    except ThermometerUnavailable:
+        raise
+    except TRANSPORT_ERRORS as exc:
+        raise ThermometerUnavailable(
+            f"lost the link to {address} while writing a command: {exc!r}"
+        ) from exc
     finally:
         try:
             await client.disconnect()
-        except (BleakError, OSError):
+        except TRANSPORT_ERRORS:
             LOGGER.debug("disconnect from %s failed", address, exc_info=True)
 
 
