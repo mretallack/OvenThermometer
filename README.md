@@ -27,6 +27,8 @@ service.
 - Publishes `offline` as a last will, so Home Assistant knows if this stops.
 - Carries the base's cooking target and alarm sound, so Home Assistant can set
   the target, turn the alarm on or off, and see when the target is reached.
+- Tells the base to sound its alarm when a probe actually reaches the target,
+  so the beep does not depend on the base noticing by itself.
 
 ## Home Assistant entities
 
@@ -155,9 +157,10 @@ thinks it is.
 
 The alarm byte is a **mute** flag, so it reads backwards: `00` is the audible
 value. The reference writes `55 0f 01` on its "alarm sound" switch, which mutes
-the base — measured here, `55 0f 00` makes a BF-30 sound its alarm while the
-display shows it, and `55 0f 01` leaves it silent. This bridge flips the byte,
-so its `Alarm sound` switch means what it says.
+the base. This bridge flips the byte, so its `Alarm sound` switch means what it
+says — and it writes `01` then `00` rather than `00` alone, because the base
+only acts on a **change**: a repeated `00` does nothing, which is how a trip can
+show on the display with no sound at all.
 
 So a 49 °C target on probe 1 is `55 02 01 00 31`. This bridge connects, writes,
 and disconnects, the same way a read does, so it never needs the keep-alive.
@@ -201,10 +204,15 @@ byte or an extra empty slot is ignored.
   only when it needs to find the base, then connects straight to the address.
 - `bluetooth.channels` must match reality. If it is set too high, the decoder
   waits for bytes that never come. Set it to the channel count the base shows.
-- The base's alarm sounds until its front button is pressed. Pressing that
-  button silenced the alarm in testing; the bridge's `Alarm sound` switch is
-  the way to mute it from Home Assistant, and every write leaves the base
-  armed for the next time.
+- The base's alarm sounds until its front button is pressed, and that button
+  leaves it silent for the next trip too. The bridge's `Alarm sound` switch
+  and the bridge's own nudge are the way back.
+- The base only starts sounding when the alarm flag **changes** to audible.
+  Writing the audible value again while it already holds it does nothing, and
+  a trip it did not start itself makes no sound. So the bridge always writes
+  muted-then-audible in one link, and again whenever it sees a probe reach the
+  target — that is the sequence measured to make a BF-30 sound while its
+  display shows the alarm.
 - The keep-alive command is only needed while a link is held open. This bridge
   connects, reads or writes, and disconnects, so it never sends one.
 - The base sometimes closes a new link before it sends anything, most often
