@@ -172,6 +172,9 @@ byte or an extra empty slot is ignored.
   only when it needs to find the base, then connects straight to the address.
 - `bluetooth.channels` must match reality. If it is set too high, the decoder
   waits for bytes that never come. Set it to the channel count the base shows.
+- The base sometimes closes a new link before it sends anything, most often
+  just after a command was written to it. The bridge tries once more before it
+  counts that as a missed reading.
 
 ## Credits
 
