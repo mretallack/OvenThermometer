@@ -38,3 +38,30 @@ def test_the_unit_command_is_understood_in_words_or_letters():
     assert parse_unit(" fahrenheit ") is False
     assert parse_unit("\u00b0F") is False
     assert parse_unit("kelvin") is None
+
+
+def test_the_alarm_is_written_as_a_change_not_a_value():
+    from bfour_thermometer.main import alarm_frames
+
+    # The base only starts sounding when the flag changes, so audible is
+    # muted first, then audible, in one link.
+    assert alarm_frames(True) == [b"\x55\x0f\x01", b"\x55\x0f\x00"]
+    # Muted is a single frame: there is nothing to change to.
+    assert alarm_frames(False) == [b"\x55\x0f\x01"]
+
+
+def test_every_setting_is_written_in_one_go_in_the_right_order():
+    from bfour_thermometer.main import settings_frames
+
+    frames = settings_frames({"target_c": 33, "alarm_sound": True, "celsius": True}, 1)
+    # Unit first, because it decides how the target is read, then the target,
+    # then the alarm sound.
+    assert frames == [
+        b"\x55\x01\x01",
+        b"\x55\x02\x01\x00\x21",
+        b"\x55\x0f\x01",
+        b"\x55\x0f\x00",
+    ]
+    # A Fahrenheit screen gets the converted target.
+    fahrenheit = settings_frames({"target_c": 33, "alarm_sound": False, "celsius": False}, 1)
+    assert fahrenheit == [b"\x55\x01\x00", b"\x55\x02\x01\x00\x5b", b"\x55\x0f\x01"]

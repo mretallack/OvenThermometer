@@ -75,6 +75,35 @@ def target_reached(temperatures: tuple[float | None, ...], target_c: float) -> b
     return any(value is not None and value >= target_c for value in temperatures)
 
 
+def alarm_frames(audible: bool) -> list[bytes]:
+    """The alarm sound, in the order the base has to hear it.
+
+    The base only starts sounding when the flag *changes* to audible: writing
+    the audible value again while it already holds it does nothing. So an
+    audible alarm is written as muted and then audible, in one link, which is
+    the sequence measured to make a BF-30 sound while its display shows the
+    alarm.
+    """
+    if not audible:
+        return [encode_alarm_sound(False)]
+    return [encode_alarm_sound(False), encode_alarm_sound(True)]
+
+
+def settings_frames(settings: dict, channels: int) -> list[bytes]:
+    """The base's settings, in the order it has to hear them.
+
+    The screen unit comes first, because that is the unit the base reads the
+    target in. The alarm sound comes last.
+    """
+    frames = [encode_unit(settings["celsius"])]
+    for probe in range(1, channels + 1):
+        frames.append(
+            encode_target(probe, settings["target_c"], celsius=settings["celsius"])
+        )
+    frames += alarm_frames(settings["alarm_sound"])
+    return frames
+
+
 def state_path_for(config_path: str | Path) -> Path:
     """Where to keep the settings Home Assistant changed, next to config.yaml."""
     return Path(config_path).resolve().parent / "state.json"
@@ -194,6 +223,9 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
     ble_lock = asyncio.Lock()
     latest: tuple[float | None, ...] = tuple([None] * channels)
     reached = False
+    # Whether the last reading was already at the target, so the base is told
+    # to sound once per crossing rather than on every poll.
+    was_reached = False
 
     publisher.subscribe_commands(
         lambda kind, payload: loop.call_soon_threadsafe(commands.put_nowait, (kind, payload))
@@ -215,24 +247,13 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
                 return False
         return True
 
-    def settings_frames() -> list[bytes]:
-        """The base's settings, in the order it has to hear them.
-
-        The screen unit comes first, because that is the unit the base reads
-        the target in. The alarm sound comes last and is always sent, so the
-        base is armed whenever it reaches the target.
-        """
-        frames = [encode_unit(settings["celsius"])]
-        for probe in range(1, channels + 1):
-            frames.append(
-                encode_target(probe, settings["target_c"], celsius=settings["celsius"])
-            )
-        frames.append(encode_alarm_sound(settings["alarm_sound"]))
-        return frames
-
     async def push_settings() -> bool:
         """Write the unit, the target and the alarm, over one Bluetooth link."""
-        return await write_to_base(settings_frames())
+        return await write_to_base(settings_frames(settings, channels))
+
+    async def ring_the_base() -> bool:
+        """Make the base sound its alarm now, by muting then unmuting it."""
+        return await write_to_base(alarm_frames(True))
 
     def publish_settings() -> None:
         publisher.publish_settings(
@@ -240,7 +261,7 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
         )
 
     async def handle_commands() -> None:
-        nonlocal reached, settings_pushed
+        nonlocal reached, settings_pushed, was_reached
         while True:
             kind, payload = await commands.get()
             if kind == "target":
@@ -282,6 +303,7 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
                 # The base alarms from the reading it already has, so the
                 # reached state can change right now.
                 reached = target_reached(latest, settings["target_c"])
+                was_reached = reached
                 publisher.publish_target_reached(reached)
             # Whether the write worked or not, report what the base now holds,
             # so nothing in Home Assistant drifts from what the base has.
@@ -328,11 +350,23 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
                 shown = ", ".join(
                     "none" if value is None else f"{value:.1f}" for value in temperatures
                 )
-                reached = target_reached(temperatures, settings["target_c"])
+                # Read the target once: a command from Home Assistant can
+                # land while the base is being told to sound, and the log
+                # should say what was actually judged against, not what the
+                # target became in the meantime.
+                target_now = settings["target_c"]
+                reached = target_reached(temperatures, target_now)
+                if reached and not was_reached and settings["alarm_sound"]:
+                    # The base does not always sound off its own bat, so make
+                    # it sound now that the probe is there. This is the same
+                    # change the alarm switch makes, which is what it hears.
+                    if await ring_the_base():
+                        LOGGER.info("told the base to sound its alarm")
+                was_reached = reached
                 LOGGER.info(
                     "%s \u00b0C (target %d \u00b0C: %s) at %s",
                     shown,
-                    settings["target_c"],
+                    target_now,
                     "reached" if reached else "still cooking",
                     timestamp,
                 )
