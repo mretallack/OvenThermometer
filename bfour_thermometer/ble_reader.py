@@ -17,9 +17,10 @@ from .protocol import PacketError, parse_temperatures
 
 LOGGER = logging.getLogger(__name__)
 
-# The "Grill BT5.0" service and its notification characteristic.
+# The "Grill BT5.0" service and its notification and write characteristics.
 SERVICE_UUID = "0000ffb0-0000-1000-8000-00805f9b34fb"
 NOTIFY_UUID = "0000ffb2-0000-1000-8000-00805f9b34fb"
+WRITE_UUID = "0000ffb1-0000-1000-8000-00805f9b34fb"
 
 # Name the base advertises under. Used by the discovery helper only.
 DEVICE_NAME = "Grill BT5.0"
@@ -31,6 +32,16 @@ class ThermometerNotFound(RuntimeError):
 
 class ThermometerUnavailable(RuntimeError):
     """The base was found but no usable temperature arrived."""
+
+
+def _characteristic(client, uuid: str):
+    """Return one characteristic of the base's own service, or None."""
+    for service in client.services:
+        if str(service.uuid).lower() == SERVICE_UUID:
+            for candidate in service.characteristics:
+                if str(candidate.uuid).lower() == uuid:
+                    return candidate
+    return None
 
 
 async def resolve(address: str, timeout: float = 20.0):
@@ -78,13 +89,7 @@ async def read_once(
         raise ThermometerUnavailable(f"could not connect to {address}: {exc}") from exc
 
     try:
-        characteristic = None
-        for service in client.services:
-            if str(service.uuid).lower() == SERVICE_UUID:
-                for candidate in service.characteristics:
-                    if str(candidate.uuid).lower() == NOTIFY_UUID:
-                        characteristic = candidate
-                        break
+        characteristic = _characteristic(client, NOTIFY_UUID)
         if characteristic is None:
             raise ThermometerUnavailable(
                 f"{address} does not offer the expected {SERVICE_UUID} / {NOTIFY_UUID} service"
@@ -101,6 +106,42 @@ async def read_once(
         if packet is None:
             raise ThermometerUnavailable(f"{address} disconnected before a packet arrived")
         return parse_temperatures(bytes(packet), channels)
+    finally:
+        try:
+            await client.disconnect()
+        except (BleakError, OSError):
+            LOGGER.debug("disconnect from %s failed", address, exc_info=True)
+
+
+async def write_command(
+    address: str,
+    payload: bytes,
+    *,
+    resolve_timeout: float = 20.0,
+    device=None,
+) -> None:
+    """Send one command to the base, then disconnect.
+
+    The base holds one link at a time, so this connects, writes, and lets go
+    again, the same way a read does.
+    """
+    if device is None:
+        device = await resolve(address, resolve_timeout)
+
+    client = BleakClient(device, timeout=resolve_timeout)
+    try:
+        await client.connect()
+    except (BleakError, OSError, asyncio.TimeoutError) as exc:
+        raise ThermometerUnavailable(f"could not connect to {address}: {exc}") from exc
+
+    try:
+        characteristic = _characteristic(client, WRITE_UUID)
+        if characteristic is None:
+            raise ThermometerUnavailable(
+                f"{address} does not offer the expected {SERVICE_UUID} / {WRITE_UUID} service"
+            )
+        await client.write_gatt_char(characteristic, payload, response=True)
+        LOGGER.info("sent %s to %s", payload.hex(" "), address)
     finally:
         try:
             await client.disconnect()

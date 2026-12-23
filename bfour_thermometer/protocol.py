@@ -28,6 +28,10 @@ class PacketError(ValueError):
     """A Bluetooth notification that is not a usable temperature packet."""
 
 
+class CommandError(ValueError):
+    """A command that cannot be built for the base."""
+
+
 def parse_temperatures(packet: bytes, channels: int) -> tuple[float | None, ...]:
     """Return one temperature per channel, or None where no probe is fitted.
 
@@ -57,3 +61,58 @@ def parse_temperatures(packet: bytes, channels: int) -> tuple[float | None, ...]
             raise PacketError(f"channel {index + 1} value {raw} is out of range")
 
     return tuple(values)
+
+
+# --- Commands the base accepts -------------------------------------------
+#
+# Written to service FFB0, characteristic FFB1. The base answers with the
+# usual temperature notifications on FFB2.
+#
+#   55 01 01              display Celsius
+#   55 01 00              display Fahrenheit
+#   55 02 <probe> <hi> <lo>   cooking target, whole degrees Celsius
+#   55 0f 01 / 55 0f 00   alarm sound on / off
+#   55 04 00              keep-alive
+#
+# The layout follows https://github.com/wizbowes/BFour-ESPHome, tested on a
+# BF-60. The BF-30 accepts the same commands.
+
+COMMAND_PREFIX = 0x55
+COMMAND_UNIT = 0x01
+COMMAND_TARGET = 0x02
+COMMAND_KEEPALIVE = 0x04
+COMMAND_ALARM = 0x0F
+
+# Whole degrees Celsius the base accepts as a target.
+MIN_TARGET_C = 0
+MAX_TARGET_C = 300
+
+
+def encode_unit(celsius: bool = True) -> bytes:
+    """Ask the base to show Celsius or Fahrenheit on its screen."""
+    return bytes([COMMAND_PREFIX, COMMAND_UNIT, 1 if celsius else 0])
+
+
+def encode_target(probe: int, celsius: float) -> bytes:
+    """Set one probe's cooking target, in whole degrees Celsius.
+
+    ``probe`` is 1-based, in the same order the temperature channels come in.
+    """
+    if not MIN_CHANNELS <= probe <= MAX_CHANNELS:
+        raise CommandError(f"probe must be {MIN_CHANNELS}..{MAX_CHANNELS}, got {probe}")
+    value = round(celsius)
+    if not MIN_TARGET_C <= value <= MAX_TARGET_C:
+        raise CommandError(f"target must be {MIN_TARGET_C}..{MAX_TARGET_C} C, got {celsius}")
+    return bytes(
+        [COMMAND_PREFIX, COMMAND_TARGET, probe, (value >> 8) & 0xFF, value & 0xFF]
+    )
+
+
+def encode_alarm_sound(on: bool) -> bytes:
+    """Turn the base's alarm sound on or off."""
+    return bytes([COMMAND_PREFIX, COMMAND_ALARM, 1 if on else 0])
+
+
+def encode_keepalive() -> bytes:
+    """The base expects this every few minutes while a link is held open."""
+    return bytes([COMMAND_PREFIX, COMMAND_KEEPALIVE, 0x00])

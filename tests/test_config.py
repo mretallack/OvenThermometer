@@ -59,3 +59,17 @@ def test_empty_address_is_reported(tmp_path):
 def test_address_is_seen(tmp_path):
     path = write(tmp_path, "bluetooth:\n  address: AA:BB:CC:DD:EE:FF\n")
     assert config_module.has_address(config_module.load_config(path)) is True
+
+
+def test_the_cooking_defaults_are_there(tmp_path):
+    path = write(tmp_path, "bluetooth:\n  address: AA:BB:CC:DD:EE:FF\n")
+    config = config_module.load_config(path)
+    assert config["cooking"]["target_c"] == 49
+    assert config["cooking"]["alarm_sound"] is True
+
+
+def test_a_silly_target_is_rejected(tmp_path):
+    path = write(tmp_path, "cooking:\n  target_c: 400\n")
+    with pytest.raises(config_module.ConfigError) as excinfo:
+        config_module.load_config(path)
+    assert "cooking.target_c" in str(excinfo.value)

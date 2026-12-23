@@ -25,6 +25,28 @@ service.
 - Decodes the packet and publishes one MQTT topic per probe channel.
 - Publishes Home Assistant auto-discovery, so the sensors appear by themselves.
 - Publishes `offline` as a last will, so Home Assistant knows if this stops.
+- Carries the base's cooking target and alarm sound, so Home Assistant can set
+  the target, turn the alarm on or off, and see when the target is reached.
+
+## Home Assistant entities
+
+Discovery creates these by themselves. All four belong to one device.
+
+| Entity | Type | What it does |
+| --- | --- | --- |
+| `Probe 1` (one per channel) | sensor | The probe temperature in °C |
+| `Target temperature` | number | Sets the cooking target on the base, in whole °C |
+| `Alarm sound` | switch | Turns the base's alarm sound on or off |
+| `Target reached` | binary sensor | `on` while a probe is at or past the target |
+
+The base shows the target on its own screen, so a change from Home Assistant is
+visible there. The base never reports the target back over Bluetooth, so this
+bridge keeps the last value it wrote in `state.json` (gitignored) and republishes
+it, rather than guessing.
+
+`Target reached` mirrors the reading, so an automation can use it instead of
+listening for the base's beep. It is only a mirror: it does not sound the alarm
+itself, the base does that from its own target.
 
 ## Hardware
 
@@ -75,6 +97,8 @@ make logs
 | `bluetooth.address` | MAC of the base |
 | `bluetooth.channels` | How many probe channels the base sends |
 | `device.*` | The name, model and manufacturer Home Assistant shows |
+| `cooking.target_c` | Seeds the target in Home Assistant, in whole °C |
+| `cooking.alarm_sound` | Seeds the alarm switch in Home Assistant |
 | `poll_seconds` | How often to read the base |
 | `resolve_timeout`, `packet_timeout` | How long to wait, in seconds |
 
@@ -84,8 +108,45 @@ make logs
 | --- | --- |
 | `bfour/<device_id>/ch<n>/state` | Temperature, one decimal place |
 | `bfour/<device_id>/attributes` | JSON with every channel and the time |
+| `bfour/<device_id>/target/state` | The target written to the base, whole °C |
+| `bfour/<device_id>/target/set` | Set the target (this bridge listens) |
+| `bfour/<device_id>/alarm/state` | `ON` or `OFF` for the base's alarm sound |
+| `bfour/<device_id>/alarm/set` | Set the alarm sound (this bridge listens) |
+| `bfour/<device_id>/target_reached/state` | `ON` once a probe is at the target |
 | `bfour/<device_id>/availability` | `online` or `offline`, retained |
-| `homeassistant/sensor/<device_id>_ch<n>/config` | Discovery config |
+| `homeassistant/<component>/<device_id>_<suffix>/config` | Discovery config |
+
+## Commanding the base
+
+Commands the base accepts are five bytes or fewer, written to the write
+characteristic. The layout follows
+[wizbowes/BFour-ESPHome](https://github.com/wizbowes/BFour-ESPHome), which
+documents it for the BF-60; the BF-30 takes the same commands.
+
+| Bytes | Meaning |
+| --- | --- |
+| `55 01 01` / `55 01 00` | Show Celsius / Fahrenheit on the base |
+| `55 02 <probe> <hi> <lo>` | Set a probe's target, whole °C, big-endian |
+| `55 0f 01` / `55 0f 00` | Alarm sound on / off |
+| `55 04 00` | Keep-alive, every few minutes while a link is held open |
+
+So a 49 °C target on probe 1 is `55 02 01 00 31`. This bridge connects, writes,
+and disconnects, the same way a read does, so it never needs the keep-alive.
+The same command can be sent by hand:
+
+```bash
+make set-target C=49      # or: venv/bin/python -m bfour_thermometer.main --set-target 49
+```
+
+## What the base does not report
+
+- **No battery level.** Its Bluetooth services are the vendor `FFB0` service,
+  the Nordic DFU service and the standard ones; there is no battery service,
+  and the temperature packet carries only probe slots. Battery shows on the
+  base's own screen, and in the BFOUR app, and nowhere else. So there is no
+  battery entity here, by design rather than by omission.
+- **No target read-back.** The target and alarm are write-only, which is why
+  `state.json` exists.
 
 ## The packet format
 
@@ -98,7 +159,10 @@ The base sends 16-bit big-endian values in tenths of a degree Celsius.
 | 4-5 | Channel 2 |
 | ... | ... |
 
-The value `FFFF` means no probe is fitted on that channel.
+The value `FFFF` means no probe is fitted on that channel. The BF-30 sends a
+fixed 15-byte packet: the header, six channel slots, and one spare byte at the
+end that stays at `FF`. Only `bluetooth.channels` slots are decoded, so a spare
+byte or an extra empty slot is ignored.
 
 ## Notes
 
@@ -113,7 +177,10 @@ The value `FFFF` means no probe is fitted on that channel.
 
 The packet layout and the service and characteristic UUIDs follow the community
 work in [evilpig/ha-bfour-bt5](https://github.com/evilpig/ha-bfour-bt5), which
-is a Home Assistant integration for the same device family.
+is a Home Assistant integration for the same device family. The commands the
+base accepts come from
+[wizbowes/BFour-ESPHome](https://github.com/wizbowes/BFour-ESPHome), an ESPHome
+bridge for the BF-60 that writes the target and the alarm to the same service.
 
 ## Licence
 

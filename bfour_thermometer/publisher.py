@@ -2,13 +2,22 @@
 
 Topics, all under the configured base topic:
 
-    <base>/<device_id>/ch<n>/state     one temperature per probe channel
-    <base>/<device_id>/attributes      JSON with every channel and a timestamp
-    <base>/<device_id>/availability    online / offline, retained, also the LWT
+    <base>/<device_id>/ch<n>/state           one temperature per probe channel
+    <base>/<device_id>/attributes            JSON with every channel and a timestamp
+    <base>/<device_id>/target/state          cooking target, whole degrees Celsius
+    <base>/<device_id>/target/set            Home Assistant sets the target here
+    <base>/<device_id>/alarm/state           the base's alarm sound, ON or OFF
+    <base>/<device_id>/alarm/set             Home Assistant turns the alarm here
+    <base>/<device_id>/target_reached/state  ON once a probe reaches the target
+    <base>/<device_id>/availability          online / offline, retained, also the LWT
 
 Home Assistant discovery configs go to
-    <discovery_prefix>/sensor/<device_id>_ch<n>/config
-so the sensors appear by themselves, with no YAML in Home Assistant.
+    <discovery_prefix>/<component>/<device_id>_<suffix>/config
+so the entities appear by themselves, with no YAML in Home Assistant.
+
+The target and the alarm sound live on the base, which never reports them
+back. So the bridge writes them when Home Assistant asks, and republishes
+what it wrote from its own record (see state.py).
 """
 
 from __future__ import annotations
@@ -78,6 +87,66 @@ def build_discovery_payloads(config: dict) -> list[tuple[str, str]]:
             payload["json_attributes_topic"] = attributes_topic
         topic = f"{discovery_prefix}/sensor/{device_id}_ch{index + 1}/config"
         payloads.append((topic, json.dumps(payload)))
+
+    # The target the base cooks to, and the alarm sound it makes when it
+    # gets there. Both are written to the base by the bridge.
+    target = {
+        "name": "Target temperature",
+        "unique_id": f"{device_id}_target",
+        "state_topic": f"{base_topic}/{device_id}/target/state",
+        "command_topic": f"{base_topic}/{device_id}/target/set",
+        "availability_topic": availability_topic,
+        "device_class": "temperature",
+        "unit_of_measurement": "\u00b0C",
+        "min": 0,
+        "max": 300,
+        "step": 1,
+        "mode": "box",
+        "icon": "mdi:thermometer-check",
+        "device": device,
+        "origin": origin,
+    }
+    payloads.append(
+        (f"{discovery_prefix}/number/{device_id}_target/config", json.dumps(target))
+    )
+
+    alarm = {
+        "name": "Alarm sound",
+        "unique_id": f"{device_id}_alarm",
+        "state_topic": f"{base_topic}/{device_id}/alarm/state",
+        "command_topic": f"{base_topic}/{device_id}/alarm/set",
+        "availability_topic": availability_topic,
+        "payload_on": "ON",
+        "payload_off": "OFF",
+        "state_on": "ON",
+        "state_off": "OFF",
+        "icon": "mdi:bell-ring-outline",
+        "device": device,
+        "origin": origin,
+    }
+    payloads.append(
+        (f"{discovery_prefix}/switch/{device_id}_alarm/config", json.dumps(alarm))
+    )
+
+    # ON while a probe is at or past the target, which is when the base's
+    # own alarm sounds. Handy for a Home Assistant automation.
+    reached = {
+        "name": "Target reached",
+        "unique_id": f"{device_id}_target_reached",
+        "state_topic": f"{base_topic}/{device_id}/target_reached/state",
+        "availability_topic": availability_topic,
+        "payload_on": "ON",
+        "payload_off": "OFF",
+        "icon": "mdi:bell-alert",
+        "device": device,
+        "origin": origin,
+    }
+    payloads.append(
+        (
+            f"{discovery_prefix}/binary_sensor/{device_id}_target_reached/config",
+            json.dumps(reached),
+        )
+    )
     return payloads
 
 
@@ -91,6 +160,18 @@ class Publisher:
         self.device_id = config["device"]["id"]
         self.availability_topic = f"{self.base_topic}/{self.device_id}/availability"
         self.attributes_topic = f"{self.base_topic}/{self.device_id}/attributes"
+        self.target_state_topic = f"{self.base_topic}/{self.device_id}/target/state"
+        self.alarm_state_topic = f"{self.base_topic}/{self.device_id}/alarm/state"
+        self.target_reached_topic = f"{self.base_topic}/{self.device_id}/target_reached/state"
+
+        # Home Assistant writes to these; the bridge listens.
+        self.command_topics = {
+            f"{self.base_topic}/{self.device_id}/target/set": "target",
+            f"{self.base_topic}/{self.device_id}/alarm/set": "alarm",
+        }
+        self._command_callback = None
+        # The settings the bridge last wrote to the base, if it knows them yet.
+        self._settings: tuple[float, bool] | None = None
 
         self.client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
@@ -100,17 +181,62 @@ class Publisher:
             self.client.username_pw_set(mqtt_cfg["username"], mqtt_cfg.get("password") or None)
         # If the process dies, Home Assistant learns the bridge is gone.
         self.client.will_set(self.availability_topic, "offline", qos=1, retain=True)
+        self.client.on_connect = self._on_connect
+        self.client.on_message = self._on_message
 
         self.broker = mqtt_cfg["broker"]
         self.port = int(mqtt_cfg.get("port", 1883))
 
+    # -- connection ------------------------------------------------------
+
     def connect(self) -> None:
         self.client.connect(self.broker, self.port, keepalive=60)
         self.client.loop_start()
+
+    def _on_connect(self, _client, _userdata, _flags, reason_code, _properties=None) -> None:
+        """On every (re)connect: announce the entities and listen for commands."""
+        if getattr(reason_code, "is_failure", reason_code != 0):
+            LOGGER.error("broker refused the connection: %s", reason_code)
+            return
+        self.publish_discovery()
+        self.client.publish(self.availability_topic, "online", qos=1, retain=True)
+        if self._settings is not None:
+            self.publish_settings(*self._settings)
+        for topic in self.command_topics:
+            self.client.subscribe(topic, qos=1)
+        LOGGER.info(
+            "connected to %s:%s, published discovery, listening for commands",
+            self.broker,
+            self.port,
+        )
+
+    def publish_discovery(self) -> None:
         for topic, payload in build_discovery_payloads(self.config):
             self.client.publish(topic, payload, qos=1, retain=True)
-        self.client.publish(self.availability_topic, "online", qos=1, retain=True)
-        LOGGER.info("connected to %s:%s and published discovery", self.broker, self.port)
+
+    def subscribe_commands(self, callback) -> None:
+        """Call ``callback(kind, payload)`` for commands Home Assistant sends.
+
+        ``kind`` is "target" or "alarm". The callback runs on the MQTT
+        network thread, so it must not block; hand the work to the event loop.
+        """
+        self._command_callback = callback
+        if self.client.is_connected():
+            for topic in self.command_topics:
+                self.client.subscribe(topic, qos=1)
+
+    def _on_message(self, _client, _userdata, message) -> None:
+        kind = self.command_topics.get(message.topic)
+        if kind is None or self._command_callback is None:
+            return
+        payload = message.payload.decode(errors="replace").strip()
+        LOGGER.info("command from Home Assistant: %s = %r", kind, payload)
+        try:
+            self._command_callback(kind, payload)
+        except Exception:  # noqa: BLE001 - a bad command must not kill the client
+            LOGGER.exception("could not handle command %s = %r", kind, payload)
+
+    # -- readings --------------------------------------------------------
 
     def publish_readings(self, temperatures: tuple[float | None, ...], timestamp: str) -> None:
         """Publish one temperature per channel, then the combined JSON."""
@@ -130,6 +256,36 @@ class Publisher:
             },
         }
         self.client.publish(self.attributes_topic, json.dumps(attributes), qos=1, retain=True)
+
+    # -- cooking settings ------------------------------------------------
+
+    def publish_target(self, target_c: float) -> None:
+        """Report the target the bridge has written to the base."""
+        self.client.publish(self.target_state_topic, f"{round(target_c):d}", qos=1, retain=True)
+
+    def publish_alarm_sound(self, on: bool) -> None:
+        self.client.publish(
+            self.alarm_state_topic, "ON" if on else "OFF", qos=1, retain=True
+        )
+
+    def publish_target_reached(self, reached: bool) -> None:
+        self.client.publish(
+            self.target_reached_topic, "ON" if reached else "OFF", qos=1, retain=True
+        )
+
+    def set_settings(self, target_c: float, alarm_sound: bool) -> None:
+        """Publish the settings now, and again after every reconnect.
+
+        Call this as soon as the loop knows what the base is set to, so the
+        number and the switch in Home Assistant show real values.
+        """
+        self.publish_settings(target_c, alarm_sound)
+
+    def publish_settings(self, target_c: float, alarm_sound: bool) -> None:
+        """Publish both remembered settings, as Home Assistant sees them."""
+        self._settings = (target_c, alarm_sound)
+        self.publish_target(target_c)
+        self.publish_alarm_sound(alarm_sound)
 
     def publish_offline(self) -> None:
         self.client.publish(self.availability_topic, "offline", qos=1, retain=True)

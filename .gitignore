@@ -1,6 +1,9 @@
 # Local settings -- copy config.yaml.template to config.yaml
 config.yaml
 
+# Settings changed from Home Assistant, remembered across restarts
+state.json
+
 # Python
 venv/
 __pycache__/

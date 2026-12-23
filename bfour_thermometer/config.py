@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from .protocol import MAX_CHANNELS, MIN_CHANNELS
+from .protocol import MAX_CHANNELS, MAX_TARGET_C, MIN_CHANNELS, MIN_TARGET_C
 
 LOGGER = logging.getLogger(__name__)
 
@@ -30,6 +30,12 @@ DEFAULTS: dict[str, Any] = {
         "name": "Oven Thermometer",
         "manufacturer": "BFOUR",
         "model": "BF-30",
+    },
+    "cooking": {
+        # Where the probe must reach for the base to sound its alarm.
+        "target_c": 49,
+        # Whether the base's alarm sound is on.
+        "alarm_sound": True,
     },
     "poll_seconds": 30,
     "resolve_timeout": 20,
@@ -83,6 +89,12 @@ def _validate(config: dict) -> None:
         raise ConfigError("device.id must be set")
     if int(config["poll_seconds"]) < 5:
         raise ConfigError("poll_seconds must be at least 5")
+
+    target = config["cooking"]["target_c"]
+    if not isinstance(target, (int, float)) or not MIN_TARGET_C <= target <= MAX_TARGET_C:
+        raise ConfigError(
+            f"cooking.target_c must be a number from {MIN_TARGET_C} to {MAX_TARGET_C}"
+        )
 
 
 def has_address(config: dict) -> bool:
