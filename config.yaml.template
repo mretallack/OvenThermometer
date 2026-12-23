@@ -32,6 +32,18 @@ device:
   manufacturer: BFOUR
   model: BF-30
 
+# --- Cooking -----------------------------------------------------------
+cooking:
+  # The temperature the probe should reach before the base sounds its
+  # alarm, in whole degrees Celsius. This seeds the Target temperature
+  # number in Home Assistant; after that, state.json remembers whatever
+  # you set there instead.
+  target_c: 49
+
+  # Whether the base's alarm sound is on. Also seeded from here, then
+  # remembered in state.json.
+  alarm_sound: true
+
 # --- Timing --------------------------------------------------------------
 # How often to read the base, in seconds.
 poll_seconds: 30

@@ -2,7 +2,7 @@ PYTHON ?= /usr/bin/python3.13
 VENV := venv
 PY := $(VENV)/bin/python
 
-.PHONY: venv test discover once run install-service uninstall-service restart logs status
+.PHONY: venv test discover once set-target run install-service uninstall-service restart logs status
 
 venv: $(PY)
 
@@ -20,6 +20,11 @@ discover: venv
 
 once: venv
 	$(PY) -m bfour_thermometer.main --once -v
+
+# Write a cooking target to the base and exit: make set-target C=49
+C ?= 49
+set-target: venv
+	$(PY) -m bfour_thermometer.main --set-target $(C)
 
 run: venv
 	$(PY) -m bfour_thermometer.main -v

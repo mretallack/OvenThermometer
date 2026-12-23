@@ -21,11 +21,19 @@ BASE = {
 }
 
 
-def test_one_channel_one_config():
-    payloads = build_discovery_payloads(BASE)
-    assert len(payloads) == 1
+def by_component(payloads):
+    """Group discovery payloads by the component in the topic."""
+    grouped = {}
+    for topic, body in payloads:
+        grouped.setdefault(topic.split("/")[1], []).append((topic, body))
+    return grouped
 
-    topic, body = payloads[0]
+
+def test_one_channel_one_sensor():
+    sensors = by_component(build_discovery_payloads(BASE))["sensor"]
+    assert len(sensors) == 1
+
+    topic, body = sensors[0]
     assert topic == "homeassistant/sensor/bfour_thermometer_ch1/config"
 
     payload = json.loads(body)
@@ -43,20 +51,20 @@ def test_one_channel_one_config():
 def test_several_channels_are_named():
     config = json.loads(json.dumps(BASE))
     config["bluetooth"]["channels"] = 3
-    payloads = build_discovery_payloads(config)
-    assert [topic.rsplit("/", 2)[1] for topic, _ in payloads] == [
+    sensors = by_component(build_discovery_payloads(config))["sensor"]
+    assert [topic.rsplit("/", 2)[1] for topic, _ in sensors] == [
         "bfour_thermometer_ch1",
         "bfour_thermometer_ch2",
         "bfour_thermometer_ch3",
     ]
-    assert [json.loads(body)["name"] for _, body in payloads] == [
+    assert [json.loads(body)["name"] for _, body in sensors] == [
         "Probe 1",
         "Probe 2",
         "Probe 3",
     ]
     # Only the first sensor carries the shared attributes topic.
-    assert "json_attributes_topic" in json.loads(payloads[0][1])
-    assert "json_attributes_topic" not in json.loads(payloads[1][1])
+    assert "json_attributes_topic" in json.loads(sensors[0][1])
+    assert "json_attributes_topic" not in json.loads(sensors[1][1])
 
 
 def test_device_block_holds_the_mac():
@@ -67,5 +75,57 @@ def test_device_block_holds_the_mac():
 def test_expire_after_follows_the_poll_interval():
     config = json.loads(json.dumps(BASE))
     config["poll_seconds"] = 60
-    payload = json.loads(build_discovery_payloads(config)[0][1])
+    payload = json.loads(by_component(build_discovery_payloads(config))["sensor"][0][1])
     assert payload["expire_after"] == 180
+
+
+def test_the_target_is_a_number_entity():
+    topic, body = by_component(build_discovery_payloads(BASE))["number"][0]
+    assert topic == "homeassistant/number/bfour_thermometer_target/config"
+    payload = json.loads(body)
+    assert payload["name"] == "Target temperature"
+    assert payload["unique_id"] == "bfour_thermometer_target"
+    assert payload["state_topic"] == "bfour/bfour_thermometer/target/state"
+    assert payload["command_topic"] == "bfour/bfour_thermometer/target/set"
+    assert payload["device_class"] == "temperature"
+    assert payload["unit_of_measurement"] == "\u00b0C"
+    assert (payload["min"], payload["max"], payload["step"]) == (0, 300, 1)
+    # The base takes whole degrees, so a typed box beats a 0-300 slider.
+    assert payload["mode"] == "box"
+
+
+def test_the_alarm_is_a_switch():
+    topic, body = by_component(build_discovery_payloads(BASE))["switch"][0]
+    assert topic == "homeassistant/switch/bfour_thermometer_alarm/config"
+    payload = json.loads(body)
+    assert payload["name"] == "Alarm sound"
+    assert payload["state_topic"] == "bfour/bfour_thermometer/alarm/state"
+    assert payload["command_topic"] == "bfour/bfour_thermometer/alarm/set"
+    assert payload["payload_on"] == "ON"
+    assert payload["payload_off"] == "OFF"
+
+
+def test_target_reached_is_a_binary_sensor():
+    topic, body = by_component(build_discovery_payloads(BASE))["binary_sensor"][0]
+    assert topic == "homeassistant/binary_sensor/bfour_thermometer_target_reached/config"
+    payload = json.loads(body)
+    assert payload["name"] == "Target reached"
+    assert payload["state_topic"] == "bfour/bfour_thermometer/target_reached/state"
+    # It has a command topic only if Home Assistant can set it, which it cannot.
+    assert "command_topic" not in payload
+
+
+def test_the_settings_entities_do_not_expire():
+    # A target is a setting, not a reading, so it must not time out.
+    for component in ("number", "switch", "binary_sensor"):
+        payload = json.loads(by_component(build_discovery_payloads(BASE))[component][0][1])
+        assert "expire_after" not in payload
+        assert payload["availability_topic"] == "bfour/bfour_thermometer/availability"
+
+
+def test_every_entity_belongs_to_one_device():
+    identifiers = {
+        json.loads(body)["device"]["identifiers"][0]
+        for _, body in build_discovery_payloads(BASE)
+    }
+    assert identifiers == {"bfour_thermometer"}
