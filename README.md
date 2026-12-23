@@ -34,6 +34,9 @@ service.
   The base beeps once per change to audible, so a crossing is a run of beeps
   rather than one, and the run repeats every minute while the probe stays at
   or above the target.
+- Keeps running when the Bluetooth plumbing breaks underneath it. A scan that
+  fails because the D-Bus socket to BlueZ closed is treated as a missed
+  reading and retried, rather than ending the run.
 
 ## Home Assistant entities
 
@@ -238,6 +241,17 @@ byte or an extra empty slot is ignored.
   armed at start-up, whenever it is changed in Home Assistant, and by the alarm
   itself when a probe reaches the target. A muted alarm *is* re-sent on the way
   back, because muting makes no sound.
+- The base is reached through BlueZ, which the bridge talks to over D-Bus. That
+  socket can close while the machine is otherwise fine, and a call in flight
+  then comes back as a plain `EOFError` out of dbus-fast rather than as an error
+  about Bluetooth. Nothing in the loop used to catch it, so the bridge died,
+  systemd started it again five seconds later, and the first scan of the new run
+  hit the same broken socket: a crash loop every few seconds until the socket
+  came back. Every one of the live crashes happened there, on the settings write
+  that runs before the first reading. Now every such error that comes out of a
+  scan, a connect, a read or a write is reported as a failed reading and retried
+  on the next poll, and an error the reader has never seen is logged with its
+  traceback and counted as a miss rather than ending the run.
 
 ## Credits
 

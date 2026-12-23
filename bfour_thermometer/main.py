@@ -327,59 +327,68 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
             settings["target_c"], settings["alarm_sound"], settings["celsius"]
         )
 
-    async def handle_commands() -> None:
+    async def handle_command(kind: str, payload: str) -> None:
         nonlocal reached, settings_pushed, was_reached, last_ring
+        if kind == "target":
+            try:
+                target_c = float(payload)
+                # Check before touching the base, so a silly value leaves
+                # both ends exactly as they were.
+                for probe in range(1, channels + 1):
+                    encode_target(probe, target_c, celsius=settings["celsius"])
+            except (ValueError, CommandError) as exc:
+                LOGGER.warning("ignoring target command %r: %s", payload, exc)
+                publish_settings()
+                return
+            settings["target_c"] = round(target_c)
+        elif kind == "alarm":
+            settings["alarm_sound"] = payload.strip().upper() in ON_VALUES
+        elif kind == "unit":
+            celsius = parse_unit(payload)
+            if celsius is None:
+                LOGGER.warning("ignoring unit command %r", payload)
+                publisher.publish_unit(settings["celsius"])
+                return
+            settings["celsius"] = celsius
+        else:  # pragma: no cover - the topic map only knows the three above
+            return
+
+        if await push_settings():
+            settings_pushed = True
+            store.save(settings)
+            unit = "C" if settings["celsius"] else "F"
+            LOGGER.info(
+                "base settings: target %d \u00b0C (shown as %d \u00b0%s), alarm %s, screen \u00b0%s",
+                settings["target_c"],
+                round(to_display_units(settings["target_c"], settings["celsius"])),
+                unit,
+                "audible" if settings["alarm_sound"] else "muted",
+                unit,
+            )
+            # The base alarms from the reading it already has, so the
+            # reached state can change right now, and if the target moved
+            # below the probe that is a crossing like any other.
+            reached_before = reached
+            reached = target_reached(latest, settings["target_c"])
+            if reached and not reached_before and settings["alarm_sound"]:
+                if await ring_the_base():
+                    last_ring = loop.time()
+            was_reached = reached
+            publisher.publish_target_reached(reached)
+        # Whether the write worked or not, report what the base now holds,
+        # so nothing in Home Assistant drifts from what the base has.
+        publish_settings()
+
+    async def handle_commands() -> None:
         while True:
             kind, payload = await commands.get()
-            if kind == "target":
-                try:
-                    target_c = float(payload)
-                    # Check before touching the base, so a silly value leaves
-                    # both ends exactly as they were.
-                    for probe in range(1, channels + 1):
-                        encode_target(probe, target_c, celsius=settings["celsius"])
-                except (ValueError, CommandError) as exc:
-                    LOGGER.warning("ignoring target command %r: %s", payload, exc)
-                    publish_settings()
-                    continue
-                settings["target_c"] = round(target_c)
-            elif kind == "alarm":
-                settings["alarm_sound"] = payload.strip().upper() in ON_VALUES
-            elif kind == "unit":
-                celsius = parse_unit(payload)
-                if celsius is None:
-                    LOGGER.warning("ignoring unit command %r", payload)
-                    publisher.publish_unit(settings["celsius"])
-                    continue
-                settings["celsius"] = celsius
-            else:  # pragma: no cover - the topic map only knows the three above
-                continue
-
-            if await push_settings():
-                settings_pushed = True
-                store.save(settings)
-                unit = "C" if settings["celsius"] else "F"
-                LOGGER.info(
-                    "base settings: target %d \u00b0C (shown as %d \u00b0%s), alarm %s, screen \u00b0%s",
-                    settings["target_c"],
-                    round(to_display_units(settings["target_c"], settings["celsius"])),
-                    unit,
-                    "audible" if settings["alarm_sound"] else "muted",
-                    unit,
-                )
-                # The base alarms from the reading it already has, so the
-                # reached state can change right now, and if the target moved
-                # below the probe that is a crossing like any other.
-                reached_before = reached
-                reached = target_reached(latest, settings["target_c"])
-                if reached and not reached_before and settings["alarm_sound"]:
-                    if await ring_the_base():
-                        last_ring = loop.time()
-                was_reached = reached
-                publisher.publish_target_reached(reached)
-            # Whether the write worked or not, report what the base now holds,
-            # so nothing in Home Assistant drifts from what the base has.
-            publish_settings()
+            try:
+                await handle_command(kind, payload)
+            except Exception:
+                # This loop is the only thing that ever reads that queue, so
+                # nothing it meets may end it: a task that dies here takes
+                # every later command from Home Assistant with it, silently.
+                LOGGER.exception("unexpected error while handling a %s command", kind)
 
     worker = asyncio.create_task(handle_commands())
     LOGGER.info(
@@ -393,7 +402,14 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
     # Put the remembered settings on the base at start-up, so its screen and
     # its target match what Home Assistant shows. If the base is away, the
     # first good reading tries again.
-    settings_pushed = await push_settings()
+    try:
+        settings_pushed = await push_settings()
+    except Exception:
+        # The scans that write the settings are the first thing this run does,
+        # and the most likely place for the Bluetooth plumbing to be broken.
+        # The loop below retries as soon as it has a reading.
+        LOGGER.exception("could not put the start-up settings on the base")
+        settings_pushed = False
     if settings_pushed:
         LOGGER.info("settings written to the base")
 
@@ -409,9 +425,16 @@ async def run_loop(config: dict, publisher: Publisher, store: StateStore, settin
                         resolve_timeout=resolve_timeout,
                         packet_timeout=packet_timeout,
                     )
-            except (ThermometerNotFound, ThermometerUnavailable) as exc:
+            except Exception as exc:
                 failures += 1
-                LOGGER.warning("read failed (%d in a row): %s", failures, exc)
+                if isinstance(exc, (ThermometerNotFound, ThermometerUnavailable)):
+                    LOGGER.warning("read failed (%d in a row): %s", failures, exc)
+                else:
+                    # A fault the reader does not know about. The bridge is a
+                    # service, so one bad poll must not end the run: it is
+                    # counted as a miss, the whole traceback is logged, and the
+                    # next poll tries again.
+                    LOGGER.exception("unexpected error while reading (%d in a row)", failures)
                 if failures == OFFLINE_AFTER_FAILURES:
                     publisher.publish_offline()
                     offline_announced = True
