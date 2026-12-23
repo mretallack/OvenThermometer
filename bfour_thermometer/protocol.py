@@ -71,7 +71,9 @@ def parse_temperatures(packet: bytes, channels: int) -> tuple[float | None, ...]
 #   55 01 01              display Celsius
 #   55 01 00              display Fahrenheit
 #   55 02 <probe> <hi> <lo>   cooking target, whole degrees Celsius
-#   55 0f 01 / 55 0f 00   alarm sound on / off
+#   55 0f 00 / 55 0f 01   alarm audible / alarm muted
+#                         (the base stores a mute flag, so this reads
+#                          backwards next to the name of the setting)
 #   55 04 00              keep-alive
 #
 # The layout follows https://github.com/wizbowes/BFour-ESPHome, tested on a
@@ -82,6 +84,12 @@ COMMAND_UNIT = 0x01
 COMMAND_TARGET = 0x02
 COMMAND_KEEPALIVE = 0x04
 COMMAND_ALARM = 0x0F
+
+# The base keeps the alarm sound as a mute flag, so 0 is the audible value
+# and 1 is muted. Measured on a BF-30: with the display showing the alarm,
+# 55 0f 00 made it sound and 55 0f 01 left it silent.
+ALARM_AUDIBLE = 0x00
+ALARM_MUTED = 0x01
 
 # Whole degrees Celsius the base accepts as a target.
 MIN_TARGET_C = 0
@@ -108,9 +116,13 @@ def encode_target(probe: int, celsius: float) -> bytes:
     )
 
 
-def encode_alarm_sound(on: bool) -> bytes:
-    """Turn the base's alarm sound on or off."""
-    return bytes([COMMAND_PREFIX, COMMAND_ALARM, 1 if on else 0])
+def encode_alarm_sound(on: bool = True) -> bytes:
+    """Make the base's alarm audible, or mute it.
+
+    ``on`` is the plain meaning: True leaves the alarm audible. The byte
+    the base wants is its mute flag, so the value is flipped here.
+    """
+    return bytes([COMMAND_PREFIX, COMMAND_ALARM, ALARM_AUDIBLE if on else ALARM_MUTED])
 
 
 def encode_keepalive() -> bytes:

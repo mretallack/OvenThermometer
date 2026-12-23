@@ -33,9 +33,13 @@ def test_target_is_whole_degrees():
     assert encode_target(1, 49.6) == encode_target(1, 50)
 
 
-def test_alarm_sound():
-    assert encode_alarm_sound(True) == bytes([0x55, 0x0F, 0x01])
-    assert encode_alarm_sound(False) == bytes([0x55, 0x0F, 0x00])
+def test_alarm_sound_is_flipped_because_the_base_stores_a_mute_flag():
+    # Measured on the BF-30: while the display showed the alarm, 55 0f 00
+    # made it sound and 55 0f 01 left it silent.
+    assert encode_alarm_sound(True) == bytes([0x55, 0x0F, 0x00])
+    assert encode_alarm_sound(False) == bytes([0x55, 0x0F, 0x01])
+    # True is the plain meaning of "alarm sound", so it is the default.
+    assert encode_alarm_sound() == bytes([0x55, 0x0F, 0x00])
 
 
 def test_keepalive():

@@ -127,8 +127,14 @@ documents it for the BF-60; the BF-30 takes the same commands.
 | --- | --- |
 | `55 01 01` / `55 01 00` | Show Celsius / Fahrenheit on the base |
 | `55 02 <probe> <hi> <lo>` | Set a probe's target, whole °C, big-endian |
-| `55 0f 01` / `55 0f 00` | Alarm sound on / off |
+| `55 0f 00` / `55 0f 01` | Alarm audible / alarm muted |
 | `55 04 00` | Keep-alive, every few minutes while a link is held open |
+
+The alarm byte is a **mute** flag, so it reads backwards: `00` is the audible
+value. The reference writes `55 0f 01` on its "alarm sound" switch, which mutes
+the base — measured here, `55 0f 00` makes a BF-30 sound its alarm while the
+display shows it, and `55 0f 01` leaves it silent. This bridge flips the byte,
+so its `Alarm sound` switch means what it says.
 
 So a 49 °C target on probe 1 is `55 02 01 00 31`. This bridge connects, writes,
 and disconnects, the same way a read does, so it never needs the keep-alive.
@@ -172,6 +178,8 @@ byte or an extra empty slot is ignored.
   only when it needs to find the base, then connects straight to the address.
 - `bluetooth.channels` must match reality. If it is set too high, the decoder
   waits for bytes that never come. Set it to the channel count the base shows.
+- The base's alarm sounds until its front button is pressed. Muting it from
+  Home Assistant does the same job from a distance.
 - The base sometimes closes a new link before it sends anything, most often
   just after a command was written to it. The bridge tries once more before it
   counts that as a missed reading.
