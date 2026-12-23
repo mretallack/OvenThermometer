@@ -85,3 +85,26 @@ def test_a_silly_unit_is_rejected(tmp_path):
     with pytest.raises(config_module.ConfigError) as excinfo:
         config_module.load_config(path)
     assert "display.celsius" in str(excinfo.value)
+
+
+def test_the_alarm_burst_defaults_are_there(tmp_path):
+    path = write(tmp_path, "bluetooth:\n  address: AA:BB:CC:DD:EE:FF\n")
+    cooking = config_module.load_config(path)["cooking"]
+    assert cooking["alarm_beeps"] == 6
+    assert cooking["alarm_beep_gap"] == 1.0
+    assert cooking["alarm_repeat_seconds"] == 60
+
+
+@pytest.mark.parametrize(
+    "snip",
+    [
+        "cooking:\n  alarm_beeps: 0\n",
+        "cooking:\n  alarm_beeps: 99\n",
+        "cooking:\n  alarm_beep_gap: 0\n",
+        "cooking:\n  alarm_repeat_seconds: -5\n",
+        "cooking:\n  alarm_repeat_seconds: 99999\n",
+    ],
+)
+def test_silly_alarm_timings_are_rejected(tmp_path, snip):
+    with pytest.raises(config_module.ConfigError):
+        config_module.load_config(write(tmp_path, snip))

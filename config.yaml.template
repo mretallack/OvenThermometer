@@ -44,6 +44,18 @@ cooking:
   # remembered in state.json.
   alarm_sound: true
 
+  # The base beeps once for each change to audible, so one command is one
+  # short beep. A crossing is worth a run of them.
+  alarm_beeps: 6
+
+  # Seconds between those beeps.
+  alarm_beep_gap: 1.0
+
+  # While a probe stays at or above the target, beep again this often, so
+  # the alarm cannot be slept through. 0 never repeats. Turning the Alarm
+  # sound switch off in Home Assistant stops it.
+  alarm_repeat_seconds: 60
+
 # --- Base screen ---------------------------------------------------------
 display:
   # The unit the base's own screen shows: true for Celsius, false for

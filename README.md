@@ -27,8 +27,10 @@ service.
 - Publishes `offline` as a last will, so Home Assistant knows if this stops.
 - Carries the base's cooking target and alarm sound, so Home Assistant can set
   the target, turn the alarm on or off, and see when the target is reached.
-- Tells the base to sound its alarm when a probe actually reaches the target,
-  so the beep does not depend on the base noticing by itself.
+- Tells the base to sound its alarm when a probe actually reaches the target.
+  The base beeps once per change to audible, so a crossing is a run of beeps
+  rather than one, and the run repeats every minute while the probe stays at
+  or above the target.
 
 ## Home Assistant entities
 
@@ -107,6 +109,9 @@ make logs
 | `device.*` | The name, model and manufacturer Home Assistant shows |
 | `cooking.target_c` | Seeds the target in Home Assistant, in whole °C |
 | `cooking.alarm_sound` | Seeds the alarm switch in Home Assistant |
+| `cooking.alarm_beeps` | How many beeps a crossing is worth (6) |
+| `cooking.alarm_beep_gap` | Seconds between those beeps (1.0) |
+| `cooking.alarm_repeat_seconds` | Repeat the beeps this often while at the target (60, 0 = never) |
 | `poll_seconds` | How often to read the base |
 | `resolve_timeout`, `packet_timeout` | How long to wait, in seconds |
 
@@ -204,15 +209,14 @@ byte or an extra empty slot is ignored.
   only when it needs to find the base, then connects straight to the address.
 - `bluetooth.channels` must match reality. If it is set too high, the decoder
   waits for bytes that never come. Set it to the channel count the base shows.
-- The base's alarm sounds until its front button is pressed, and that button
-  leaves it silent for the next trip too. The bridge's `Alarm sound` switch
-  and the bridge's own nudge are the way back.
-- The base only starts sounding when the alarm flag **changes** to audible.
-  Writing the audible value again while it already holds it does nothing, and
-  a trip it did not start itself makes no sound. So the bridge always writes
-  muted-then-audible in one link, and again whenever it sees a probe reach the
-  target — that is the sequence measured to make a BF-30 sound while its
-  display shows the alarm.
+- The base only sounds when the alarm flag **changes** to audible, and it beeps
+  once per change. Writing the audible value again while it already holds it
+  does nothing, and a trip the base did not start itself makes no sound at all.
+  So a crossing is sent as a run of muted/audible pairs, and repeated every
+  `alarm_repeat_seconds` while a probe stays at or above the target.
+- The base's front button is not visible over Bluetooth, so the way to stop the
+  alarm is the `Alarm sound` switch in Home Assistant, or raising the target.
+  Turning the switch off writes the muted value and stops the repeats.
 - The keep-alive command is only needed while a link is held open. This bridge
   connects, reads or writes, and disconnects, so it never sends one.
 - The base sometimes closes a new link before it sends anything, most often
